@@ -2103,6 +2103,43 @@ agree("A6: UTF-8 byte len, char_len, upper/lower, json_encode sorted, SplitMix64
       backends=('pyro', 'go', 'python'),
       expect="6\n4\nAÇÃO\nação\n{\"a\":1,\"b\":2}\n14\n92")
 
+# ── Phase 16 / Part C: ISSUES/13 (args/fields/ctors) & ISSUES/36 (go push) ──
+print("\n── Part C: ISSUES/13 array literals & ISSUES/36 push through call ──")
+agree("ISSUES/13: array literals in function args, struct fields, fn vars, and enum constructors",
+      'struct Bag { int[] nums; string[] tags; }\n'
+      'enum Box { Items(int[]), Empty }\n'
+      'fn sum2(int[] a) -> int ={ return a[0] + a[1]; }\n'
+      'Bag bag = Bag { nums: [1, 2], tags: [] };\n'
+      'fn(int[])->int f = sum2;\n'
+      'Box bx = Items([7, 8]);\n'
+      'print(bag.nums);\n'
+      'print(bag.tags);\n'
+      'print(f([3, 4]));\n'
+      'match bx { Items(xs) => { print(xs); } Empty => { print(0); } }\n',
+      backends=('pyro', 'node', 'go', 'python'),
+      expect="[1, 2]\n[]\n7\n[7, 8]")
+
+agree("ISSUES/36: arr.push() through a function call mutates caller array in-place",
+      'fn grow(int[] a) ={ a.push(9); print(len(a)); }\n'
+      'fn outer(int[] a) ={ grow(a); }\n'
+      'int[] x = [1, 2];\n'
+      'grow(x);\n'
+      'print(len(x));\n'
+      'outer(x);\n'
+      'print(len(x));\n'
+      'print(x[3]);\n',
+      backends=('pyro', 'node', 'go', 'python'),
+      expect="3\n3\n4\n4\n9")
+
+agree("ISSUES/36: return-form workaround (xs = grow_ret(xs)) stays intact",
+      'fn grow_ret(int[] a) -> int[] ={ a.push(8); return a; }\n'
+      'int[] xs = [1, 2];\n'
+      'xs = grow_ret(xs);\n'
+      'print(len(xs));\n'
+      'print(xs[2]);\n',
+      backends=('pyro', 'node', 'go', 'python'),
+      expect="3\n8")
+
 print(f"\n{_passed} passed, {_failed} failed"
       + (f", {_skipped} backend runs skipped" if _skipped else ""))
 sys.exit(1 if _failed else 0)

@@ -71,6 +71,28 @@ def _split_top_commas(s: str):
     return out
 
 
+def _fn_param_types(t: str) -> List[str]:
+    """Extract parameter types from a Cryo function type 'fn(P1,P2)->R'."""
+    if not t:
+        return []
+    t = t.strip()
+    if t.startswith('(') and t.endswith(')'):
+        t = t[1:-1].strip()
+    if not t.startswith('fn('):
+        return []
+    i, depth = 3, 1
+    while i < len(t) and depth:
+        if t[i] == '(':
+            depth += 1
+        elif t[i] == ')':
+            depth -= 1
+        if depth == 0:
+            break
+        i += 1
+    inner = t[3:i].strip()
+    return _split_top_commas(inner) if inner else []
+
+
 def _go_fn_type(t: str) -> str:
     """'fn(P1,P2)->R' -> 'func(goP1, goP2) goR' (R empty if void)."""
     i, depth = 3, 1
@@ -344,6 +366,11 @@ class CodeGenGo:
         # 11.30 — generated variant struct name -> its Cryo member name, so
         # cryoStr can lead an enum value with `tag:` the way pyro and node do.
         self._enum_tags: Dict[str, str] = {}
+        # ISSUES/36 — map fn_name -> set of array-typed parameter indices mutated
+        # via .push() (directly or transitively), promoted to *[]T in Go so caller
+        # sees slice header growth (matching Pyro and Node reference semantics).
+        self._mutated_arr_params: Dict[str, Set[int]] = {}
+        self._cur_mut_arr_params: Set[str] = set()
 
     @property
     def _safe_mode(self) -> bool:
@@ -359,6 +386,7 @@ class CodeGenGo:
     def generate(self, program: Program) -> str:
         _STRUCT_NAMES.clear()
         self._pre_scan(program.statements)
+        self._mutated_arr_params = self._find_mutated_array_params(program.statements)
         # Roadmap 11.1 — a top-level `var` is module state, not a local of
         # main. Types are registered before ANY body is generated, so a
         # function defined above the declaration still infers it.
@@ -426,8 +454,8 @@ class CodeGenGo:
                     if not m.fields:
                         self.te._zero_arg_enums.add(m.name)
                         self.te._zero_arg_enums.add(f"{n.name}_{m.name}")
-                    self.te.reg_fn(m.name, n.name)
-                    self.te.reg_fn(f"{n.name}_{m.name}", n.name)
+                    self.te.reg_fn(m.name, n.name, [(ft, f"v{i}") for i, ft in enumerate(m.fields)])
+                    self.te.reg_fn(f"{n.name}_{m.name}", n.name, [(ft, f"v{i}") for i, ft in enumerate(m.fields)])
             elif isinstance(n, FunctionDecl):
                 self.te.reg_fn(n.name, n.return_type or 'void', n.params)
             elif isinstance(n, ConstDecl):
@@ -1733,10 +1761,66 @@ class CodeGenGo:
                 f'\t{go_field(f.name)} {go_type(f.field_type)} `json:"{f.name}"`')
         self._struct_defs.append("}")
 
+    def _find_mutated_array_params(self, stmts: List[Node]) -> Dict[str, Set[int]]:
+        """ISSUES/36: find (fn_name -> {param_idx}) for T[] params mutated by .push()."""
+        from dataclasses import fields as _dc_fields
+        def walk(node):
+            if isinstance(node, Node):
+                yield node
+                for f in _dc_fields(node):
+                    yield from walk(getattr(node, f.name))
+            elif isinstance(node, (list, tuple)):
+                for item in node:
+                    yield from walk(item)
+        fns: Dict[str, FunctionDecl] = {
+            n.name: n for n in stmts
+            if isinstance(n, FunctionDecl) and not getattr(n, 'is_tool', False)
+        }
+        as_values: Set[str] = set()
+        for n in walk(stmts):
+            if isinstance(n, Identifier) and n.name in fns:
+                as_values.add(n.name)
+        mutated: Dict[str, Set[int]] = {}
+        changed = True
+        while changed:
+            changed = False
+            for fname, fn in fns.items():
+                if fname in as_values:
+                    continue
+                arr_params = {
+                    pn: idx for idx, (pt, pn) in enumerate(fn.params)
+                    if pt and pt.endswith('[]') and not pt.endswith('?')
+                }
+                if not arr_params:
+                    continue
+                for n in walk(fn.body):
+                    if (isinstance(n, MethodCallExpr) and n.method == 'push'
+                            and isinstance(n.obj, Identifier) and n.obj.name in arr_params):
+                        idx = arr_params[n.obj.name]
+                        if idx not in mutated.get(fname, ()):
+                            mutated.setdefault(fname, set()).add(idx)
+                            changed = True
+                    elif isinstance(n, CallExpr) and n.callee in mutated:
+                        for arg_i in mutated[n.callee]:
+                            if arg_i < len(n.args):
+                                arg = n.args[arg_i]
+                                if isinstance(arg, Identifier) and arg.name in arr_params:
+                                    idx = arr_params[arg.name]
+                                    if idx not in mutated.get(fname, ()):
+                                        mutated.setdefault(fname, set()).add(idx)
+                                        changed = True
+        return mutated
+
     def _fn(self, n: FunctionDecl):
         if getattr(n, 'is_tool', False):
             self._tools.append(n)          # registers as a tool exposed to LLMs
-        params = ', '.join(f"{gid(pn)} {go_type(pt)}" for pt, pn in n.params)
+        mut_idxs = self._mutated_arr_params.get(n.name, set())
+        params = ', '.join(
+            f"{gid(pn)} *{go_type(pt)}" if i in mut_idxs else f"{gid(pn)} {go_type(pt)}"
+            for i, (pt, pn) in enumerate(n.params)
+        )
+        prev_mut = self._cur_mut_arr_params
+        self._cur_mut_arr_params = {pn for i, (_pt, pn) in enumerate(n.params) if i in mut_idxs}
         ret = go_type(n.return_type or 'void')
         ret_s = f" {ret}" if ret else ""
         prev_ret = self._cur_fn_ret
@@ -1758,6 +1842,7 @@ class CodeGenGo:
         self._emit()
         self._cur_fn_ret = prev_ret
         self._cur_fn_name = prev_name
+        self._cur_mut_arr_params = prev_mut
 
     def _const(self, n: ConstDecl):
         self.te.set(n.name, n.var_type)
@@ -1906,7 +1991,7 @@ class CodeGenGo:
             return
         # _expr_typed, not _expr: the declared type of the target is what makes
         # an `any` on the right assertable (11.31).
-        self._emit(f"{gid(n.name)} = "
+        self._emit(f"{'*' + gid(n.name) if n.name in self._cur_mut_arr_params else gid(n.name)} = "
                    f"{self._expr_typed(n.value, self.te.get(n.name))}")
 
     def _index_assign(self, n: IndexAssignment):
@@ -2309,6 +2394,8 @@ class CodeGenGo:
                 return self._plain_enum_member[node.name]
             if node.name in self.te._zero_arg_enums and self.te.get(node.name) == 'unknown':
                 return f"{gid(node.name)}()"
+            if node.name in self._cur_mut_arr_params:
+                return f"(*{gid(node.name)})"
             return gid(node.name)
 
         if isinstance(node, BinaryExpr):
@@ -2332,7 +2419,8 @@ class CodeGenGo:
 
         if isinstance(node, CallValueExpr):
             # calling the result of an expression: `f(a)(b)`
-            args = ', '.join(self._expr(x) for x in node.args)
+            f_pts = _fn_param_types(self.te.infer(node.callee))
+            args = ', '.join(self._expr_typed(x, f_pts[i]) if i < len(f_pts) else self._expr(x) for i, x in enumerate(node.args))
             return f"{self._expr(node.callee)}({args})"
 
         if isinstance(node, MethodCallExpr):
@@ -2661,6 +2749,18 @@ class CodeGenGo:
                 return gid(bare)
         return gid(callee)
 
+    def _call_arg_go(self, callee: str, idx: int, arg: Node) -> str:
+        pt = self.te.fn_param(callee, idx)
+        if idx in self._mutated_arr_params.get(callee, ()):
+            if isinstance(arg, Identifier) and arg.name in self._cur_mut_arr_params:
+                return gid(arg.name)
+            if (isinstance(arg, Identifier) or isinstance(arg, FieldAccess)
+                    or (isinstance(arg, IndexAccess) and self.te.infer(arg.obj).endswith('[]'))):
+                return f"&{self._expr(arg)}"
+            self._helpers.add('ptr')
+            return f"cryoPtr[{go_type(pt)}]({self._expr_typed(arg, pt)})"
+        return self._expr_typed(arg, pt)
+
     def _call(self, node: CallExpr) -> str:
         c = node.callee
         a = node.args
@@ -2674,8 +2774,8 @@ class CodeGenGo:
             # "cannot convert 5 to type Result_Ok". The constructor function is
             # the bare member name, so emit that.
             callee = self._enum_ctor_name(c)
-            args = ', '.join(self._expr_typed(x, self.te.fn_param(c, i))
-                             for i, x in enumerate(a))
+            args = ', '.join(self._call_arg_go(c, i, x) for i, x in enumerate(a))
+
             return f"{callee}({args})"
         if c == 'print':
             self._imports.add('fmt')
@@ -3029,7 +3129,8 @@ class CodeGenGo:
                 tools_arg = "[]string{}"
             steps_arg = f"int({self._expr(a[3])})" if len(a) > 3 else "8"
             return f"cryoAgent({model}, {prompt}, {tools_arg}, {steps_arg})"
-        args = ', '.join(self._expr(x) for x in a)
+        var_pts = _fn_param_types(self.te.get(c))
+        args = ', '.join(self._expr_typed(x, var_pts[i]) if i < len(var_pts) else self._expr(x) for i, x in enumerate(a))
         return f"{gid(c)}({args})"
 
     def _method(self, node: MethodCallExpr) -> str:
