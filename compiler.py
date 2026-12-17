@@ -215,7 +215,8 @@ def compile_source(source: str, backend: str, safe: bool,
                    optimize: bool = True, sandbox: bool = False,
                    emit: str = 'html', assets: dict | None = None,
                    use_cache: bool = True, path: str | None = None,
-                   sign_key: bytes | None = None):
+                   sign_key: bytes | None = None,
+                   opt_report: bool = False):
     """Returns str (go/c/asm/frontend) or bytes (pyro/wasm = binary)."""
     # ── 11.23: incremental compilation ──────────────────────
     # The artifact key needs every input, and the imports are only known after
@@ -234,7 +235,7 @@ def compile_source(source: str, backend: str, safe: bool,
                 # appear in it.
                 'sign': (__import__('hashlib').sha256(sign_key).hexdigest()[:16]
                          if sign_key else None)}
-    art = _cache.ArtifactCache(enabled=use_cache)
+    art = _cache.ArtifactCache(enabled=(use_cache and not opt_report))
     read: list = []
     if use_cache:
         modules.PARSE_CACHE = _cache.ParseCache(enabled=True)
@@ -270,7 +271,7 @@ def compile_source(source: str, backend: str, safe: bool,
         try:
             out = _compile_resolved(ast, backend, safe, abi, optimize, sandbox,
                                     emit, assets, source, path or base_dir,
-                                    sign_key)
+                                    sign_key, opt_report=opt_report)
         finally:
             sys.stderr = real_err
         art.put(key, out if isinstance(out, bytes) else out.encode('utf-8'),
@@ -278,7 +279,8 @@ def compile_source(source: str, backend: str, safe: bool,
         return out
 
     return _compile_resolved(ast, backend, safe, abi, optimize, sandbox,
-                             emit, assets, source, path or base_dir, sign_key)
+                             emit, assets, source, path or base_dir, sign_key,
+                             opt_report=opt_report)
 
 
 class _Tee:
@@ -307,7 +309,8 @@ class _Tee:
 def _compile_resolved(ast, backend: str, safe: bool, abi: str,
                       optimize: bool, sandbox: bool, emit: str, assets,
                       source: str = None, path: str = None,
-                      sign_key: bytes | None = None):
+                      sign_key: bytes | None = None,
+                      opt_report: bool = False):
     """Everything after module resolution. Split out so the artifact cache can
     skip all of it — that is the 72% the profile showed."""
     ast = monomorphize(ast)
@@ -316,9 +319,13 @@ def _compile_resolved(ast, backend: str, safe: bool, abi: str,
                           # so an error names what was written
     verify_foreign(ast)   # foreign blocks/libraries require `import >Lang<`
     if optimize:
-        # 11.21 — folding, propagation, pruning and inlining on the AST, so
-        # every backend benefits and not just the pyro peephole.
-        ast = optimize_ast(ast)
+        # 11.21 / Phase 16 A4 — folding, propagation, CSE, LICM, pruning and
+        # inlining on the AST, so every backend benefits.
+        events = [] if opt_report else None
+        ast = optimize_ast(ast, report=events)
+        if opt_report:
+            from optimize import format_report as _fmt_opt
+            print(_fmt_opt(events))
     if backend == 'frontend':
         # 10.11/10.13 — assembles html/javascript/CSS blocks into a page.
         # Not a code generator: it emits a document, not a program.
@@ -438,7 +445,8 @@ def compile_file(input_path: str,
                  assets: dict | None = None,
                  sign_key: bytes | None = None,
                  dis: bool = False,
-                 run: bool = False) -> str:
+                 run: bool = False,
+                 opt_report: bool = False) -> str:
 
     if abi is None:
         abi = default_abi()
@@ -539,7 +547,8 @@ def compile_file(input_path: str,
         code = compile_source(source, backend, safe, abi, base_dir=base_dir,
                               optimize=optimize, sandbox=sandbox, emit=emit,
                               assets=assets, use_cache=use_cache,
-                              path=input_path, sign_key=sign_key)
+                              path=input_path, sign_key=sign_key,
+                              opt_report=opt_report)
     except (CodeGenError, CodeGenGoError, CodeGenAsmError,
             CodeGenPyroError, CodeGenNodeError,
             # cpp and csharp were missing here, so a backend that REFUSED a
@@ -798,7 +807,9 @@ def main() -> None:
     ap.add_argument('--emit-only', action='store_true',
                     help='It only generates the source (.pyro/.s); does not invoke the toolchain')
     ap.add_argument('--no-opt', action='store_true',
-                    help='Turn off bytecode optimizer (pyro backend)')
+                    help='Turn off AST and bytecode optimizers')
+    ap.add_argument('--opt-report', action='store_true',
+                    help='Print optimization report (folded, propagated, CSE, LICM, inlined, removed) with line numbers')
     ap.add_argument('--sign', metavar='KEY',
                     help='pyro backend: sign the .pyro so the VM can refuse a '
                          'tampered one. KEY is a path to a key file, or "env:NAME" '
@@ -923,6 +934,7 @@ def main() -> None:
             sign_key    = load_sign_key(args.sign) if args.sign else None,
             dis         = args.dis,
             run         = args.run,
+            opt_report  = args.opt_report,
         )
     except LexerError     as e:
         # `path` is set when the error is in an imported module (L-15).
