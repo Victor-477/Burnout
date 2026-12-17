@@ -49,6 +49,7 @@ from codegen_go   import CodeGenGo,   CodeGenGoError     # Go backend
 from codegen_asm  import CodeGenAsm,  CodeGenAsmError    # x86-64 backend
 from codegen_pyro import CodeGenPyro, CodeGenPyroError   # Pyro bytecode backend
 from codegen_node import CodeGenNode, CodeGenNodeError   # Node.js/JS backend
+from codegen_python import CodeGenPython, CodeGenPythonError  # Python 3 backend (Phase 16 / A6)
 from codegen_csharp import CodeGenCSharp, CodeGenCSharpError  # C# backend
 from codegen_cpp    import CodeGenCpp,    CodeGenCppError      # C++ backend
 from codegen_wasm import CodeGenWasm, CodeGenWasmError   # WebAssembly backend
@@ -339,6 +340,8 @@ def _compile_resolved(ast, backend: str, safe: bool, abi: str,
         return CodeGenGo(safe=safe, sandbox=sandbox).generate(ast)
     if backend == 'node':
         return CodeGenNode(safe=safe, sandbox=sandbox).generate(ast)
+    if backend == 'python':
+        return CodeGenPython(safe=safe, sandbox=sandbox).generate(ast)
     if backend == 'csharp':
         return CodeGenCSharp(safe=safe).generate(ast)
     if backend == 'cpp':
@@ -518,8 +521,8 @@ def compile_file(input_path: str,
     # The sandbox now covers every PRIMARY executable backend — pyro (VM flag),
     # go and node (guards in the generated code). It stays inapplicable to c,
     # asm, wasm and frontend, which is why the warning survives.
-    if sandbox and backend not in ('pyro', 'go', 'node'):
-        print(f"⚠ --sandbox applies to the pyro, go and node backends; "
+    if sandbox and backend not in ('pyro', 'go', 'node', 'python'):
+        print(f"⚠ --sandbox applies to the pyro, go, node and python backends; "
               f"ignored for '{backend}'.", file=sys.stderr)
 
     # ISSUES/29 — `--unsafe` does NOTHING on the pyro backend, and it used to
@@ -553,7 +556,7 @@ def compile_file(input_path: str,
             CodeGenPyroError, CodeGenNodeError,
             # cpp and csharp were missing here, so a backend that REFUSED a
             # construct escaped the safety net instead of falling back to go.
-            CodeGenCppError, CodeGenCSharpError) as e:
+            CodeGenCppError, CodeGenCSharpError, CodeGenPythonError) as e:
         # safety net: if auto chose a backend that failed,
         # recompiles in go (superset) instead of aborting.
         if auto and backend != 'go':
@@ -568,7 +571,7 @@ def compile_file(input_path: str,
             raise
 
     ext = {'asm': '.s', 'go': '.go', 'pyro': '.pyro',
-           'node': '.js', 'c': '.c', 'wasm': '.wasm', 'csharp': '.cs',
+           'node': '.js', 'python': '.py', 'c': '.c', 'wasm': '.wasm', 'csharp': '.cs',
            'cpp': '.cpp',
            'frontend': '.html',
            'llm': '.llm', 'prompt': '.llm'}.get(backend, '.c')
@@ -591,7 +594,7 @@ def compile_file(input_path: str,
     modo = 'SAFE' if safe else 'UNSAFE'
     if verbose:
         alvo = {'asm': f'x86-64 asm/{abi}', 'go': 'native Go',
-                'pyro': 'Pyro bytecode', 'node': 'JavaScript (Node)',
+                'pyro': 'Pyro bytecode', 'node': 'JavaScript (Node)', 'python': 'Python 3',
                 'csharp': 'C# (.NET)', 'cpp': 'C++ (C++14)',
                 'wasm': 'WebAssembly', 'c': 'native C',
                 'frontend': f'front-end page ({emit})',
@@ -654,6 +657,14 @@ def compile_file(input_path: str,
             except FileNotFoundError:
                 print("⚠ node not found — .js generated but not executed",
                       file=sys.stderr)
+        return output_path
+
+    # ── backend python: runs .py with Python 3 ──
+    if backend == 'python':
+        if run:
+            print(f"\n── Running (Python): {output_path} ───────────────────")
+            sys.stdout.flush()
+            subprocess.run([sys.executable, output_path])
         return output_path
 
     # ── csharp backend: builds and runs with the .NET SDK ──
@@ -775,7 +786,7 @@ def main() -> None:
     ap.add_argument('input', nargs='?', help='Input file (.cryo)')
     ap.add_argument('-o', '--output',  help='Output file (.go/.pyro/.s)')
     ap.add_argument('--backend',
-                    choices=('auto', 'go', 'c', 'asm', 'pyro', 'node', 'wasm', 'csharp', 'cpp',
+                    choices=('auto', 'go', 'c', 'asm', 'pyro', 'node', 'python', 'wasm', 'csharp', 'cpp',
                              'frontend', 'llm', 'prompt'),
                     default='go',
                     help='Backend: go (default), c, asm, pyro, node, wasm, '
@@ -895,7 +906,7 @@ def main() -> None:
                 run         = args.run,
             )
         except (CodeGenAsmError, CodeGenGoError, CodeGenPyroError, CodeGenNodeError,
-                CodeGenWasmError, CodeGenCppError, CodeGenCSharpError, CodeGenError) as e:
+                CodeGenWasmError, CodeGenCppError, CodeGenCSharpError, CodeGenPythonError, CodeGenError) as e:
             diags.append(_dx.make_diagnostic(
                 args.input, 1, str(e), category="codegen", source=_src, code="CRY-E0600"))
             print(_json.dumps({"ok": False, "diagnostics": diags}, ensure_ascii=False))
@@ -999,6 +1010,8 @@ def main() -> None:
         print(f"\n[CodeGen C++ Error] {e}", file=sys.stderr); sys.exit(1)
     except CodeGenCSharpError as e:
         print(f"\n[CodeGen C# Error] {e}", file=sys.stderr); sys.exit(1)
+    except CodeGenPythonError as e:
+        print(f"\n[CodeGen Python Error] {e}", file=sys.stderr); sys.exit(1)
     except CodeGenError   as e:
         print(f"\n[CodeGen Error]   {e}", file=sys.stderr); sys.exit(1)
     except Exception      as e:

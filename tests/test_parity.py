@@ -81,6 +81,11 @@ def run_backend(work, src, backend, expect_fail=False):
             if _compile(work, src, 'node', out).returncode != 0:
                 return '<compile failed>'
             r = subprocess.run(['node', out], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300)
+        elif backend == 'python':
+            out = os.path.join(work, 'p.py')
+            if _compile(work, src, 'python', out).returncode != 0:
+                return '<compile failed>'
+            r = subprocess.run([sys.executable, out], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300)
         elif backend == 'go':
             if not shutil.which('go'):
                 return None
@@ -2047,6 +2052,56 @@ agree("GFX-18: two helpers depending on a third compile without a duplicate decl
       'print(fb_get(px, 8, 4, 4));\n',
       backends=('pyro', 'node', 'go', 'c', 'cpp', 'csharp'),
       expect="3")
+
+# ── Phase 16 / A6: Python backend parity ────────────────────
+print("\n── A6: Python backend parity with pyro/node/go ──")
+agree("A6: arithmetic, trunc-toward-zero div/mod, ties-away round, -0.0",
+      'print(-7 / 2);\n'
+      'print(-7 % 2);\n'
+      'print(round(-2.5));\n'
+      'print(round(2.5));\n'
+      'print(-1.0 * 0.0);\n'
+      'print(0.0 - 0.0);\n',
+      backends=('pyro', 'node', 'go', 'python'),
+      expect="-3\n-1\n-3\n3\n-0\n0")
+
+agree("A6: structs, field mutation, enums+match, closures, optionals, try/catch",
+      'struct Box { int v; }\n'
+      'fn bump(Box b) ={ b.v += 5; }\n'
+      'enum Res { Ok(int), Err(string) }\n'
+      'fn safe_div(int a, int b) -> Res ={\n'
+      '    if (b == 0) { return Err("zero"); }\n'
+      '    return Ok(a / b);\n'
+      '}\n'
+      'fn run_div(int a, int b) -> Res ={\n'
+      '    int q = safe_div(a, b)?;\n'
+      '    return Ok(q * 2);\n'
+      '}\n'
+      'Box bx = Box { v: 10 };\n'
+      'bump(bx);\n'
+      'print(bx.v);\n'
+      'Res r1 = run_div(12, 3);\n'
+      'match r1 { Ok(x) => { print(x); } Err(e) => { print(e); } }\n'
+      'Res r2 = run_div(12, 0);\n'
+      'match r2 { Ok(x) => { print(x); } Err(e) => { print(e); } }\n'
+      'fn(int)->int add10 = (int x) => x + 10;\n'
+      'print(add10(7));\n'
+      'try { throw("boom"); } catch (string e) { print("caught:" + e); }\n',
+      backends=('pyro', 'node', 'go', 'python'),
+      expect="15\n8\nzero\n17\ncaught:boom")
+
+agree("A6: UTF-8 byte len, char_len, upper/lower, json_encode sorted, SplitMix64",
+      'print(len("Ação"));\n'
+      'print(char_len("Ação"));\n'
+      'print(upper("ação"));\n'
+      'print(lower("AÇÃO"));\n'
+      'map<string,int> m = {"b": 2, "a": 1};\n'
+      'print(json_encode(m));\n'
+      'seed(42);\n'
+      'print(random_int(1, 100));\n'
+      'print(random_int(1, 100));\n',
+      backends=('pyro', 'go', 'python'),
+      expect="6\n4\nAÇÃO\nação\n{\"a\":1,\"b\":2}\n14\n92")
 
 print(f"\n{_passed} passed, {_failed} failed"
       + (f", {_skipped} backend runs skipped" if _skipped else ""))

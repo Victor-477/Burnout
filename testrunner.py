@@ -39,7 +39,7 @@ def main(argv=None):
         description='Run the `test fn` declarations in a Cryo file.')
     ap.add_argument('input', nargs='+', help='the .cryo file(s) or directory to test')
     ap.add_argument('--backend', default='pyro',
-                    choices=['pyro', 'go', 'node', 'c', 'cpp', 'csharp'],
+                    choices=['pyro', 'go', 'node', 'python', 'c', 'cpp', 'csharp'],
                     help='which backend to run the suite on (default: pyro)')
     ap.add_argument('--unsafe', action='store_true',
                     help='turn off safety instrumentation')
@@ -203,6 +203,11 @@ def _run(code, backend, work):
         with open(out, 'w', encoding='utf-8') as f:
             f.write(code)
         return subprocess.run(['node', out]).returncode
+    if backend == 'python':
+        out = os.path.join(work, 'suite.py')
+        with open(out, 'w', encoding='utf-8') as f:
+            f.write(code)
+        return subprocess.run([sys.executable, out]).returncode
     if backend == 'go':
         out = os.path.join(work, 'suite.go')
         with open(out, 'w', encoding='utf-8') as f:
