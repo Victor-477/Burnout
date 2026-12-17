@@ -176,6 +176,7 @@ bool       cryo_make_dir(const char* path);
 bool       cryo_delete_file(const char* path);
 int64_t    cryo_file_size(const char* path);
 bool       cryo_write_file(const char* path, const char* content);
+bool       cryo_append_file(const char* path, const char* content);
 char*      cryo_read_file(const char* path);
 char*      cryo_env(const char* name);
 char*      cryo_exec(const char* cmd);

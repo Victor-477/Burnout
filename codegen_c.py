@@ -245,7 +245,7 @@ class TypeEnv:
             if node.callee in ('to_int', 'len', 'sign', 'gcd', 'find',
                                'count', 'index_of', 'file_size'):
                 return 'int'
-            if node.callee in ('file_exists', 'is_dir', 'make_dir', 'delete_file', 'write_file'):
+            if node.callee in ('file_exists', 'is_dir', 'make_dir', 'delete_file', 'write_file', 'append_file'):
                 return 'bool'
             # 11.27 — the map builtins. `keys` yields an array of the KEY type,
             # which is the only way `string[] k = keys(m); print(k);` can pick
@@ -1311,6 +1311,13 @@ class CodeGenC:
             return f"cryo_file_size({self._expr(args[0])})"
         if callee == 'write_file' and len(args) == 2:
             return f"cryo_write_file({self._expr(args[0])}, {self._expr(args[1])})"
+        if callee == 'append_file' and len(args) == 2:
+            return f"cryo_append_file({self._expr(args[0])}, {self._expr(args[1])})"
+        if callee in ('sha256', 'hmac_sha256', 'random_token'):
+            raise CodeGenError(
+                f"crypto builtin `{callee}()` is not yet implemented in the C backend; "
+                f"use --backend pyro, --backend go, --backend node, or --backend python."
+            )
         if callee == 'read_file' and len(args) == 1:
             return f"cryo_read_file({self._expr(args[0])})"
         if callee == 'env' and len(args) == 1:

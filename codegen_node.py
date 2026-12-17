@@ -1076,6 +1076,19 @@ class CodeGenNode:
             # (guard(), expr) — the comma operator, PARENTHESISED. Without the
             # parens `let x = guard(), expr` parses as two declarations.
             return f"(cryoSandboxGuard('write_file()'), " + f"((function(){{ try {{ fs.writeFileSync({A(0)}, {A(1)}); return true; }} catch(e) {{ return false; }} }})()))"
+        if c == 'append_file' and len(a) == 2:
+            self._require('fs')
+            self._helpers.add('sandbox')
+            return f"(cryoSandboxGuard('append_file()'), " + f"((function(){{ try {{ fs.appendFileSync({A(0)}, {A(1)}, 'utf8'); return true; }} catch(e) {{ return false; }} }})()))"
+        if c == 'sha256' and len(a) == 1:
+            self._require('crypto')
+            return f"crypto.createHash('sha256').update(String({A(0)}), 'utf8').digest('hex')"
+        if c == 'hmac_sha256' and len(a) == 2:
+            self._require('crypto')
+            return f"crypto.createHmac('sha256', String({A(0)})).update(String({A(1)}), 'utf8').digest('hex')"
+        if c == 'random_token' and len(a) == 1:
+            self._require('crypto')
+            return f"(({A(0)}) <= 0 ? '' : crypto.randomBytes(Math.trunc({A(0)})).toString('hex'))"
         if c == 'read_file' and len(a) == 1:
             self._require('fs')
             self._helpers.add('sandbox')

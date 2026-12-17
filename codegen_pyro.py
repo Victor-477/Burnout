@@ -157,6 +157,9 @@ NATIVES = {
     'url_decode':   (65, 1), 'url_encode':   (66, 1),
     # ── embedded assets, roadmap 11.9 ──
     'asset':        (67, 1), 'asset_names':  (68, 0),
+    # ── Phase 16 / B2 (L-04) & B3 (L-03): crypto + append_file ──
+    'sha256':       (69, 1), 'hmac_sha256':  (70, 2),
+    'random_token': (71, 1), 'append_file':  (72, 2),
 }
 
 def _isize(op: int) -> int:

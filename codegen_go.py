@@ -266,6 +266,7 @@ class TypeEnv:
                        'pyro_exec': 'string', 'pyro_env': 'string',
                        'pyro_args': 'string[]', 'pyro_time': 'int',
                        'pyro_read': 'string', 'pyro_write_file': 'bool',
+                       'append_file': 'bool', 'sha256': 'string', 'hmac_sha256': 'string', 'random_token': 'string',
                        'pyro_open': 'bool',
                        'sign': 'int', 'gcd': 'int', 'hypot': 'number',
                        'upper': 'string', 'lower': 'string', 'trim': 'string',
@@ -3016,6 +3017,26 @@ class CodeGenGo:
             self._helpers.add('sandbox')
             return (f"func() bool {{ cryoSandboxGuard(\"write_file()\"); "
                     f"return os.WriteFile({self._expr(a[0])}, []byte({self._expr(a[1])}), 0644) == nil }}()")
+        if c == 'append_file' and len(a) == 2:
+            self._imports.add('os')
+            self._helpers.add('sandbox')
+            return (f"func() bool {{ cryoSandboxGuard(\"append_file()\"); "
+                    f"f, err := os.OpenFile({self._expr(a[0])}, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); "
+                    f"if err != nil {{ return false }}; "
+                    f"_, werr := f.WriteString({self._expr(a[1])}); cerr := f.Close(); "
+                    f"return werr == nil && cerr == nil }}()")
+        if c == 'sha256' and len(a) == 1:
+            self._imports.update(('crypto/sha256', 'encoding/hex'))
+            return f"func() string {{ h := sha256.Sum256([]byte({self._expr(a[0])})); return hex.EncodeToString(h[:]) }}()"
+        if c == 'hmac_sha256' and len(a) == 2:
+            self._imports.update(('crypto/hmac', 'crypto/sha256', 'encoding/hex'))
+            return (f"func() string {{ m := hmac.New(sha256.New, []byte({self._expr(a[0])})); "
+                    f"m.Write([]byte({self._expr(a[1])})); return hex.EncodeToString(m.Sum(nil)) }}()")
+        if c == 'random_token' and len(a) == 1:
+            self._imports.update(('crypto/rand', 'encoding/hex'))
+            return (f"func() string {{ n := {self._expr(a[0])}; if n <= 0 {{ return \"\" }}; "
+                    f"b := make([]byte, n); if _, err := rand.Read(b); err != nil {{ panic(err) }}; "
+                    f"return hex.EncodeToString(b) }}()")
         if c == 'read_file' and len(a) == 1:
             self._imports.add('os')
             # Phase 7 — this was UNGATED. Under --sandbox the VM and node

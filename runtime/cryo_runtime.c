@@ -992,6 +992,17 @@ bool cryo_write_file(const char* path, const char* content) {
     return wrote == len;
 }
 
+bool cryo_append_file(const char* path, const char* content) {
+    if (!path) return false;
+    if (!content) content = "";
+    FILE* fp = _cryo_fopen(path, "ab");
+    if (!fp) return false;
+    size_t len = strlen(content);
+    size_t wrote = fwrite(content, 1, len, fp);
+    fclose(fp);
+    return wrote == len;
+}
+
 char* cryo_read_file(const char* path) {
     if (!path) return cryo_strdup("");
     FILE* fp = _cryo_fopen(path, "rb");
