@@ -809,5 +809,70 @@ else:
     check("bundle: the plain VM still asks for a program argument",
           _p.returncode != 0 and 'usage' in (_p.stdout + _p.stderr))
 
+# ── A2: Structured diagnostics (CRY-E####, explain, --diagnostics=json, LSP) ──
+print("\n-- A2: structured diagnostics (text unchanged + JSON + explain + LSP) --")
+import json as _json
+
+_a2_cases = [
+    ("lexical", 'string s = "unterminated;\n', "CRY-E0001", "[Lexical Error]", []),
+    ("syntax", "int x = ;\n", "CRY-E0100", "[Syntax Error]", []),
+    ("semantic", 'print(lenght("abc"));\n', "CRY-E0202", "[Semantic Error]", []),
+    ("traits", "trait Show { fn show() -> string; }\nstruct A { int x; }\nimpl Show for A {}\n", "CRY-E0301", "Traits", []),
+    ("modules", 'import "no_such_module_a2.cryo";\n', "CRY-E0401", "[Module Error]", []),
+    ("security", 'string k = "sk-1234567890abcdefghijklmnop";\nprint(k);\n', "CRY-E0505", "hardcoded-secret", ["--audit-only", "--strict"]),
+]
+
+for _cls, _code_src, _exp_code, _exp_text, _extra in _a2_cases:
+    _f_a2 = os.path.join(TMP, f"a2_{_cls}.cryo")
+    with open(_f_a2, "w", encoding="utf-8") as _fh:
+        _fh.write(_code_src)
+
+    # 1) Default text mode stays human-readable text (not JSON)
+    _rt = cryoc([_f_a2, "--backend", "pyro", "--emit-only", "--no-banner", "--no-cache"] + _extra)
+    _txt = _rt.stdout + _rt.stderr
+    check(f"A2 [{_cls}]: text mode fails and keeps text format",
+          _rt.returncode != 0 and _exp_text in _txt and not _txt.lstrip().startswith('{"ok":'))
+
+    # 2) --diagnostics=json returns structured JSON with required fields
+    _rj = cryoc([_f_a2, "--backend", "pyro", "--emit-only", "--diagnostics=json", "--no-cache"] + _extra)
+    _parsed = None
+    try:
+        _parsed = _json.loads(_rj.stdout)
+    except Exception:
+        _parsed = None
+    _diags = (_parsed or {}).get("diagnostics") or []
+    _hit_d = next((d for d in _diags if d.get("code") == _exp_code), _diags[0] if _diags else None)
+    check(f"A2 [{_cls}]: --diagnostics=json emits valid JSON with code {_exp_code}",
+          _rj.returncode != 0 and _parsed is not None and _parsed.get("ok") is False
+          and _hit_d is not None and _hit_d.get("code") == _exp_code
+          and all(k in _hit_d for k in ("file", "line", "column", "code", "severity", "message", "suggestion", "fix")))
+    if _cls == "semantic" and _hit_d:
+        check("A2 [semantic]: suggestion and machine-applicable fix are populated",
+              _hit_d.get("suggestion") == "did you mean `len`?"
+              and isinstance(_hit_d.get("fix"), dict)
+              and _hit_d["fix"].get("replacement") == "len")
+
+# 3) cryoc explain <CODE>
+_rexp = cryoc(["explain", "CRY-E0202"])
+check("A2: cryoc explain CRY-E0202 prints explanation, bad and good examples",
+      _rexp.returncode == 0
+      and "CRY-E0202" in _rexp.stdout
+      and "Wrong example:" in _rexp.stdout
+      and "Corrected example:" in _rexp.stdout)
+_rexp_bad = cryoc(["explain", "CRY-E9999"])
+check("A2: cryoc explain unknown code fails cleanly", _rexp_bad.returncode != 0)
+
+# 4) LSP consumes structured diagnostics with code & fix (no regex over text)
+_A2_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(_A2_ROOT, "Cryo"))
+sys.path.insert(0, os.path.join(_A2_ROOT, "Burnout"))
+import lsp as _lsp
+_lsp_diags = _lsp.compute_diagnostics("file:///a2_test.cryo", 'print(lenght("abc"));\n')
+check("A2: LSP compute_diagnostics returns CRY-E0202 with range and fix",
+      len(_lsp_diags) == 1
+      and _lsp_diags[0].get("code") == "CRY-E0202"
+      and _lsp_diags[0]["range"]["start"]["line"] == 0
+      and (_lsp_diags[0].get("data") or {}).get("fix", {}).get("replacement") == "len")
+
 print(f"\n{_passed} passed, {_failed} failed")
 sys.exit(1 if _failed else 0)

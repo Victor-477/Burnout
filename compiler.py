@@ -810,6 +810,8 @@ def main() -> None:
     ap.add_argument('--ast',    action='store_true', help='Print AST')
     ap.add_argument('-v', '--verbose', action='store_true', help='Verbose output')
     ap.add_argument('--run',    action='store_true', help='Run after compiling')
+    ap.add_argument('--diagnostics', choices=('text', 'json'), default='text',
+                    help='Diagnostic output format: text (default, unchanged) or json (machine-readable CRY-E####)')
     ap.add_argument('--no-banner', action='store_true', help='Hide the banner')
     args = ap.parse_args()
 
@@ -821,6 +823,80 @@ def main() -> None:
             return
     if not args.input:
         ap.error("an input file is required")
+
+    if args.diagnostics == 'json':
+        import json as _json
+        import diagnostics as _dx
+        try:
+            with open(args.input, 'r', encoding='utf-8') as _f:
+                _src = _f.read()
+        except OSError as e:
+            payload = {
+                "ok": False,
+                "diagnostics": [_dx.make_diagnostic(
+                    args.input, 1, str(e), category="modules", code="CRY-E0401")],
+            }
+            print(_json.dumps(payload, ensure_ascii=False))
+            sys.exit(1)
+
+        diags = _dx.collect_diagnostics(
+            _src, path=args.input,
+            audit=(args.audit or args.audit_only),
+            base_dir=os.path.dirname(os.path.abspath(args.input)),
+        )
+        non_sec_errors = [d for d in diags if d['category'] != 'security' and d['severity'] == 'error']
+        high_sec = [d for d in diags if d['category'] == 'security' and d['severity'] == 'error']
+
+        if non_sec_errors:
+            print(_json.dumps({"ok": False, "diagnostics": diags}, ensure_ascii=False))
+            sys.exit(1)
+        if args.audit_only:
+            ok = not (args.strict and high_sec)
+            print(_json.dumps({"ok": ok, "diagnostics": diags}, ensure_ascii=False))
+            sys.exit(2 if (args.strict and high_sec) else 0)
+        if args.strict and high_sec:
+            print(_json.dumps({"ok": False, "diagnostics": diags}, ensure_ascii=False))
+            sys.exit(2)
+
+        # Front-end clean: run actual compilation silently so codegen refusals
+        # also surface as structured JSON diagnostics.
+        try:
+            compile_file(
+                args.input,
+                output_path = args.output,
+                backend     = args.backend,
+                safe        = not args.unsafe,
+                abi         = args.abi,
+                verbose     = False,
+                show_tokens = args.tokens,
+                show_ast    = args.ast,
+                audit       = False,
+                audit_only  = False,
+                strict      = False,
+                sandbox     = args.sandbox,
+                optimize    = not args.no_opt,
+                use_cache   = not args.no_cache,
+                emit_only   = args.emit_only,
+                emit        = args.emit,
+                assets      = collect_assets(args.assets) if args.assets else None,
+                sign_key    = load_sign_key(args.sign) if args.sign else None,
+                dis         = args.dis,
+                run         = args.run,
+            )
+        except (CodeGenAsmError, CodeGenGoError, CodeGenPyroError, CodeGenNodeError,
+                CodeGenWasmError, CodeGenCppError, CodeGenCSharpError, CodeGenError) as e:
+            diags.append(_dx.make_diagnostic(
+                args.input, 1, str(e), category="codegen", source=_src, code="CRY-E0600"))
+            print(_json.dumps({"ok": False, "diagnostics": diags}, ensure_ascii=False))
+            sys.exit(1)
+        except Exception as e:
+            cat = "traits" if "[Traits Error]" in str(e) else ("generics" if "[Generics Error]" in str(e) else "semantic")
+            diags.append(_dx.make_diagnostic(args.input, 1, str(e), category=cat, source=_src))
+            print(_json.dumps({"ok": False, "diagnostics": diags}, ensure_ascii=False))
+            sys.exit(1)
+
+        print(_json.dumps({"ok": True, "diagnostics": diags}, ensure_ascii=False))
+        sys.exit(0)
 
     if not args.no_banner:
         print(BANNER)

@@ -53,6 +53,23 @@ if __name__ == '__main__':
         # common single-file case worse.
         import crossbuild
         sys.exit(crossbuild.main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'explain':
+        # Phase 16 / A2 — explain a stable diagnostic code (e.g. CRY-E0202)
+        import diagnostics as _dx
+        rest = sys.argv[2:]
+        if not rest or rest[0] in ('-h', '--help'):
+            print("Usage: cryoc explain <CRY-E#### | --list>")
+            sys.exit(0)
+        if rest[0] == '--list':
+            print(_dx.list_codes())
+            sys.exit(0)
+        text = _dx.explain(rest[0])
+        if text is None:
+            print(f"[Explain Error] unknown diagnostic code '{rest[0]}'. Use `cryoc explain --list`.",
+                  file=sys.stderr)
+            sys.exit(1)
+        print(text)
+        sys.exit(0)
     elif len(sys.argv) > 1 and sys.argv[1] == 'bundle':
         # One executable that needs no toolchain: the VM binary with the
         # bytecode appended. A subcommand rather than a flag because it
