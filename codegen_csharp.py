@@ -488,7 +488,8 @@ class CodeGenCSharp:
         parts = ' + ", " + '.join(
             f'"{f.name}: " + Cryo.Str({csid(f.name)})' for f in n.fields)
         self._emit("    public override string ToString() {")
-        self._emit(f'        return "{{" + {parts or '""'} + "}}";')
+        body = parts or '""'
+        self._emit(f'        return "{{" + {body} + "}}";')
         self._emit("    }")
         self._emit("}")
         self._emit()
