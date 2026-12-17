@@ -50,6 +50,7 @@ from codegen_asm  import CodeGenAsm,  CodeGenAsmError    # x86-64 backend
 from codegen_pyro import CodeGenPyro, CodeGenPyroError   # Pyro bytecode backend
 from codegen_node import CodeGenNode, CodeGenNodeError   # Node.js/JS backend
 from codegen_python import CodeGenPython, CodeGenPythonError  # Python 3 backend (Phase 16 / A6)
+from codegen_st import CodeGenST, CodeGenSTError              # IEC 61131-3 ST / TIA SCL backend (Phase 16 / A7)
 from codegen_csharp import CodeGenCSharp, CodeGenCSharpError  # C# backend
 from codegen_cpp    import CodeGenCpp,    CodeGenCppError      # C++ backend
 from codegen_wasm import CodeGenWasm, CodeGenWasmError   # WebAssembly backend
@@ -342,6 +343,9 @@ def _compile_resolved(ast, backend: str, safe: bool, abi: str,
         return CodeGenNode(safe=safe, sandbox=sandbox).generate(ast)
     if backend == 'python':
         return CodeGenPython(safe=safe, sandbox=sandbox).generate(ast)
+    if backend in ('st', 'scl'):
+        dialect = 'scl' if (backend == 'scl' or emit == 'scl') else 'codesys'
+        return CodeGenST(dialect=dialect, safe=safe).generate(ast)
     if backend == 'csharp':
         return CodeGenCSharp(safe=safe).generate(ast)
     if backend == 'cpp':
@@ -556,7 +560,7 @@ def compile_file(input_path: str,
             CodeGenPyroError, CodeGenNodeError,
             # cpp and csharp were missing here, so a backend that REFUSED a
             # construct escaped the safety net instead of falling back to go.
-            CodeGenCppError, CodeGenCSharpError, CodeGenPythonError) as e:
+            CodeGenCppError, CodeGenCSharpError, CodeGenPythonError, CodeGenSTError) as e:
         # safety net: if auto chose a backend that failed,
         # recompiles in go (superset) instead of aborting.
         if auto and backend != 'go':
@@ -571,7 +575,8 @@ def compile_file(input_path: str,
             raise
 
     ext = {'asm': '.s', 'go': '.go', 'pyro': '.pyro',
-           'node': '.js', 'python': '.py', 'c': '.c', 'wasm': '.wasm', 'csharp': '.cs',
+           'node': '.js', 'python': '.py', 'st': '.scl' if emit == 'scl' else '.st',
+           'scl': '.scl', 'c': '.c', 'wasm': '.wasm', 'csharp': '.cs',
            'cpp': '.cpp',
            'frontend': '.html',
            'llm': '.llm', 'prompt': '.llm'}.get(backend, '.c')
@@ -595,6 +600,8 @@ def compile_file(input_path: str,
     if verbose:
         alvo = {'asm': f'x86-64 asm/{abi}', 'go': 'native Go',
                 'pyro': 'Pyro bytecode', 'node': 'JavaScript (Node)', 'python': 'Python 3',
+                'st': f"IEC 61131-3 {'TIA Portal SCL' if emit == 'scl' else 'CODESYS ST'}",
+                'scl': 'IEC 61131-3 TIA Portal SCL',
                 'csharp': 'C# (.NET)', 'cpp': 'C++ (C++14)',
                 'wasm': 'WebAssembly', 'c': 'native C',
                 'frontend': f'front-end page ({emit})',
@@ -629,7 +636,7 @@ def compile_file(input_path: str,
             print(f"✓ [browser binary] generated: {bin_path}  ({len(blob)} bytes)")
 
     # ── emit-only: generates source and stops (the build script takes care of the toolchain) ──
-    if emit_only or backend in ('wasm', 'frontend', 'llm', 'prompt'):   # final artifacts
+    if emit_only or backend in ('wasm', 'frontend', 'llm', 'prompt', 'st', 'scl'):   # final artifacts
         if run and backend in ('llm', 'prompt'):
             print("\n── LLM Command & Execution Manifest (.llm) ───────────────────")
             print(code)
@@ -786,8 +793,8 @@ def main() -> None:
     ap.add_argument('input', nargs='?', help='Input file (.cryo)')
     ap.add_argument('-o', '--output',  help='Output file (.go/.pyro/.s)')
     ap.add_argument('--backend',
-                    choices=('auto', 'go', 'c', 'asm', 'pyro', 'node', 'python', 'wasm', 'csharp', 'cpp',
-                             'frontend', 'llm', 'prompt'),
+                    choices=('auto', 'go', 'c', 'asm', 'pyro', 'node', 'python', 'st', 'scl',
+                             'wasm', 'csharp', 'cpp', 'frontend', 'llm', 'prompt'),
                     default='go',
                     help='Backend: go (default), c, asm, pyro, node, wasm, '
                          'frontend (assemble html/javascript/CSS blocks into a '
@@ -795,10 +802,8 @@ def main() -> None:
     ap.add_argument('--assets', metavar='DIR', default=None,
                     help='embed every file under DIR into the .pyro, readable '
                          'at runtime with asset("name") (roadmap 11.9)')
-    ap.add_argument('--emit', choices=('html', 'pyro'), default='html',
-                    help="frontend backend only: 'html' writes one self-contained "
-                         "vanilla file; 'pyro' writes an .html shell plus the "
-                         "program's logic as a binary the browser loads")
+    ap.add_argument('--emit', choices=('html', 'pyro', 'codesys', 'scl'), default='html',
+                    help="frontend backend: 'html' or 'pyro'; st backend: 'codesys' (default) or 'scl' (TIA Portal)")
     ap.add_argument('--abi', choices=('sysv', 'win64'), default=None,
                     help='asm backend ABI (default: win64 on Windows, else sysv)')
     ap.add_argument('--unsafe', action='store_true',
@@ -906,7 +911,8 @@ def main() -> None:
                 run         = args.run,
             )
         except (CodeGenAsmError, CodeGenGoError, CodeGenPyroError, CodeGenNodeError,
-                CodeGenWasmError, CodeGenCppError, CodeGenCSharpError, CodeGenPythonError, CodeGenError) as e:
+                CodeGenWasmError, CodeGenCppError, CodeGenCSharpError, CodeGenPythonError,
+                CodeGenSTError, CodeGenError) as e:
             diags.append(_dx.make_diagnostic(
                 args.input, 1, str(e), category="codegen", source=_src, code="CRY-E0600"))
             print(_json.dumps({"ok": False, "diagnostics": diags}, ensure_ascii=False))
@@ -1012,6 +1018,8 @@ def main() -> None:
         print(f"\n[CodeGen C# Error] {e}", file=sys.stderr); sys.exit(1)
     except CodeGenPythonError as e:
         print(f"\n[CodeGen Python Error] {e}", file=sys.stderr); sys.exit(1)
+    except CodeGenSTError as e:
+        print(f"\n[CodeGen ST/SCL Error] {e}", file=sys.stderr); sys.exit(1)
     except CodeGenError   as e:
         print(f"\n[CodeGen Error]   {e}", file=sys.stderr); sys.exit(1)
     except Exception      as e:
