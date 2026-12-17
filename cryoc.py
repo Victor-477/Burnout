@@ -53,6 +53,10 @@ if __name__ == '__main__':
         # common single-file case worse.
         import crossbuild
         sys.exit(crossbuild.main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'doc':
+        # Phase 16 / A5 — generate Markdown and HTML docs for pub items
+        import docgen as _docgen
+        sys.exit(_docgen.main(sys.argv[2:]))
     elif len(sys.argv) > 1 and sys.argv[1] == 'new':
         # Phase 16 / A3 — scaffold a new Cryo project (lib, cli, web, plugin-emp)
         import scaffold as _scaffold
