@@ -266,7 +266,7 @@ class TypeEnv:
                        'pyro_exec': 'string', 'pyro_env': 'string',
                        'pyro_args': 'string[]', 'pyro_time': 'int',
                        'pyro_read': 'string', 'pyro_write_file': 'bool',
-                       'append_file': 'bool', 'sha256': 'string', 'hmac_sha256': 'string', 'random_token': 'string',
+                       'append_file': 'bool', 'sha256': 'string', 'hmac_sha256': 'string', 'random_token': 'string', 'typeof': 'string',
                        'pyro_open': 'bool',
                        'sign': 'int', 'gcd': 'int', 'hypot': 'number',
                        'upper': 'string', 'lower': 'string', 'trim': 'string',
@@ -638,6 +638,80 @@ class CodeGenGo:
                   "\t}",
                   "\treturn string(s[i])", "}", ""]
             self._imports.add('fmt')
+        if 'jsonval' in self._helpers:
+            self._imports.update(('encoding/json', 'fmt', 'reflect', 'strconv', 'strings'))
+            H += [
+                "func cryoTypeOf(v any) string {",
+                '\tif v == nil { return "null" }',
+                "\tswitch v.(type) {",
+                '\tcase bool: return "bool"',
+                '\tcase int, int64: return "int"',
+                '\tcase float32, float64: return "number"',
+                '\tcase string: return "string"',
+                "\t}",
+                "\trv := reflect.ValueOf(v)",
+                "\tswitch rv.Kind() {",
+                '\tcase reflect.Pointer: if rv.IsNil() { return "null" }; return cryoTypeOf(rv.Elem().Interface())',
+                '\tcase reflect.Slice, reflect.Array: return "array"',
+                '\tcase reflect.Map, reflect.Struct: return "map"',
+                '\tcase reflect.Func: return "fn"',
+                "\t}",
+                '\treturn "unknown"',
+                "}",
+                "type cryoFieldSpec struct { Name string; Type string }",
+                "func cryoJSONCheck(val any, spec string, typeName string, structs map[string][]cryoFieldSpec, fName string, fOwner string) {",
+                '\tisOpt := strings.HasSuffix(spec, "?")',
+                '\tbase := spec',
+                '\tif isOpt { base = spec[:len(spec)-1] }',
+                '\tfail := func() {',
+                '\t\tif fName != "" { panic(fmt.Sprintf("[Cryo JSON] invalid field \'%s\' for type \'%s\': expected %s", fName, fOwner, spec)) }',
+                '\t\tpanic(fmt.Sprintf("[Cryo JSON] invalid value for type \'%s\'", typeName))',
+                '\t}',
+                '\tif val == nil { if isOpt { return }; fail() }',
+                '\tif base == "any" { return }',
+                '\tif base == "int" {',
+                '\t\tnum, ok := val.(json.Number); if !ok { fail() }',
+                '\t\tif _, err := strconv.ParseInt(num.String(), 10, 64); err != nil { fail() }',
+                '\t\treturn',
+                '\t}',
+                '\tif base == "number" {',
+                '\t\tnum, ok := val.(json.Number); if !ok { fail() }',
+                '\t\tif _, err := num.Float64(); err != nil { fail() }',
+                '\t\treturn',
+                '\t}',
+                '\tif base == "string" { if _, ok := val.(string); !ok { fail() }; return }',
+                '\tif base == "bool" { if _, ok := val.(bool); !ok { fail() }; return }',
+                '\tif strings.HasSuffix(base, "[]") {',
+                '\t\tarr, ok := val.([]any); if !ok { fail() }',
+                '\t\tet := base[:len(base)-2]',
+                '\t\tfor _, x := range arr { cryoJSONCheck(x, et, et, structs, "", "") }',
+                '\t\treturn',
+                '\t}',
+                '\tif strings.HasPrefix(base, "map<") && strings.HasSuffix(base, ">") {',
+                '\t\tif _, ok := val.(map[string]any); !ok { fail() }; return',
+                '\t}',
+                '\tif flds, ok := structs[base]; ok {',
+                '\t\tm, ok := val.(map[string]any); if !ok { fail() }',
+                '\t\tfor _, f := range flds {',
+                '\t\t\tfv, exists := m[f.Name]',
+                '\t\t\tif !exists {',
+                '\t\t\t\tif strings.HasSuffix(f.Type, "?") { continue }',
+                '\t\t\t\tpanic(fmt.Sprintf("[Cryo JSON] missing required field \'%s\' for type \'%s\'", f.Name, base))',
+                '\t\t\t}',
+                '\t\t\tcryoJSONCheck(fv, f.Type, f.Type, structs, f.Name, base)',
+                '\t\t}',
+                '\t\treturn',
+                '\t}',
+                "}",
+                "func cryoJSONValidateStr(src string, targetType string, structs map[string][]cryoFieldSpec) {",
+                "\tdec := json.NewDecoder(strings.NewReader(src))",
+                "\tdec.UseNumber()",
+                "\tvar raw any",
+                '\tif err := dec.Decode(&raw); err != nil { panic("[Cryo JSON] invalid JSON") }',
+                '\tcryoJSONCheck(raw, targetType, targetType, structs, "", "")',
+                "}",
+                "",
+            ]
         if 'future' in self._helpers:
             # 12.11 — a future HOLDS its result; it does not hand it over.
             #
@@ -2575,6 +2649,20 @@ class CodeGenGo:
         # json_decode(s) as T  ->  typed Unmarshal
         if isinstance(inner, CallExpr) and inner.callee == 'json_decode':
             self._imports.add('encoding/json')
+            self._helpers.add('jsonval')
+            src = self._expr(inner.args[0]) if inner.args else '""'
+            smap_entries = []
+            for sname, fdict in self.te._structs.items():
+                fspecs = ', '.join(f'{{Name: "{fn}", Type: "{ft}"}}' for fn, ft in fdict.items())
+                smap_entries.append(f'"{sname}": {{{fspecs}}}')
+            smap_go = f"map[string][]cryoFieldSpec{{{', '.join(smap_entries)}}}"
+            if target in _STRUCT_NAMES:
+                return (f"func() {gt} {{ _s := {src}; cryoJSONValidateStr(_s, {json.dumps(target)}, {smap_go}); "
+                        f"var _v {gid(target)}; _ = json.Unmarshal([]byte(_s), &_v); return &_v }}()")
+            return (f"func() {gt} {{ _s := {src}; cryoJSONValidateStr(_s, {json.dumps(target)}, {smap_go}); "
+                    f"var _v {gt}; _ = json.Unmarshal([]byte(_s), &_v); return _v }}()")
+        if False:
+            self._imports.add('encoding/json')
             src = self._expr(inner.args[0]) if inner.args else '""'
             if target in _STRUCT_NAMES:
                 return (f"func() {gt} {{ var _v {gid(target)}; "
@@ -3037,6 +3125,9 @@ class CodeGenGo:
             return (f"func() string {{ n := {self._expr(a[0])}; if n <= 0 {{ return \"\" }}; "
                     f"b := make([]byte, n); if _, err := rand.Read(b); err != nil {{ panic(err) }}; "
                     f"return hex.EncodeToString(b) }}()")
+        if c == 'typeof' and len(a) == 1:
+            self._helpers.add('jsonval')
+            return f"cryoTypeOf({self._expr(a[0])})"
         if c == 'read_file' and len(a) == 1:
             self._imports.add('os')
             # Phase 7 — this was UNGATED. Under --sandbox the VM and node

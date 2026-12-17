@@ -160,6 +160,7 @@ NATIVES = {
     # ── Phase 16 / B2 (L-04) & B3 (L-03): crypto + append_file ──
     'sha256':       (69, 1), 'hmac_sha256':  (70, 2),
     'random_token': (71, 1), 'append_file':  (72, 2),
+    'typeof':       (73, 1),
 }
 
 def _isize(op: int) -> int:
@@ -236,6 +237,8 @@ class CodeGenPyro:
         self._nlabels = 0
         self._loop_stack: List = []        # (break_label, continue_label)
         self._structs: Dict[str, List[str]] = {}
+        self._struct_field_types: Dict[str, List[Tuple[str, str]]] = {}
+        self._json_validators: Dict[str, int] = {}
         # Names of struct fields declared with a function type (`fn(T)->R h;`).
         # `obj.h(x)` on one of these is a call of the stored function value,
         # not a method (ESCOPO L-16 of the EMP project).
@@ -321,6 +324,7 @@ class CodeGenPyro:
             elif isinstance(n, StructDecl):
                 # struct = map of string keys; we register the fields
                 self._structs[n.name] = [f.name for f in n.fields]
+                self._struct_field_types[n.name] = [(f.name, f.field_type) for f in n.fields]
                 for f in n.fields:
                     ft = (f.field_type or '').replace(' ', '')
                     if ft.startswith('fn(') or ft.startswith('(fn('):
@@ -429,6 +433,95 @@ class CodeGenPyro:
         self._emit(OP_RET)
         self._funcs.append(f)
         self._cur = None
+
+    def _json_validator(self, target_type: str) -> Optional[int]:
+        """Phase 16 / B5 (L-05): build synthetic Cryo validator for `json_decode(s) as T`."""
+        t = (target_type or '').strip()
+        if not t or t == 'any':
+            return None
+        if t in self._json_validators:
+            return self._json_validators[t]
+
+        # Only build validators for known types: scalars, arrays, maps, optionals, declared structs
+        base = t[:-1] if t.endswith('?') else t
+        if not (base in ('int', 'number', 'string', 'bool')
+                or base.endswith('[]')
+                or base.startswith('map<')
+                or base in self._struct_field_types):
+            return None
+
+        idx = len(self._fnindex)
+        fname = f"__jval_{idx}"
+        self._fnindex[fname] = idx
+        self._json_validators[t] = idx
+        pending_slot = len(self._pending_lambdas)
+        self._pending_lambdas.append(None)
+
+        lines = [f"fn {fname}(any _v) -> any ={{"]
+        if t.endswith('?'):
+            lines.append("    if (_v == null) { return null; }")
+        if base == 'int':
+            lines.append(f'    if (typeof(_v) != "int") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+        elif base == 'number':
+            lines.append(f'    string _tk = typeof(_v); if (_tk != "int" && _tk != "number") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+        elif base == 'string':
+            lines.append(f'    if (typeof(_v) != "string") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+        elif base == 'bool':
+            lines.append(f'    if (typeof(_v) != "bool") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+        elif base.endswith('[]'):
+            elem_t = base[:-2]
+            lines.append(f'    if (typeof(_v) != "array") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+            elem_idx = self._json_validator(elem_t)
+            if elem_idx is not None:
+                elem_fn = f"__jval_{elem_idx}"
+                lines.append("    int _i = 0;")
+                lines.append("    int _n = len(_v);")
+                lines.append("    while (_i < _n) {")
+                lines.append(f"        {elem_fn}(_v[_i]);")
+                lines.append("        _i = _i + 1;")
+                lines.append("    }")
+        elif base.startswith('map<') and base.endswith('>'):
+            lines.append(f'    if (typeof(_v) != "map") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+        elif base in self._struct_field_types:
+            lines.append(f'    if (typeof(_v) != "map") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+            for fld_name, fld_type in self._struct_field_types[base]:
+                is_opt = fld_type.endswith('?')
+                fbase = fld_type[:-1] if is_opt else fld_type
+                lines.append(f'    if (!has(_v, "{fld_name}")) {{')
+                if is_opt:
+                    lines.append(f'        _v["{fld_name}"] = null;')
+                else:
+                    lines.append(f'        throw("[Cryo JSON] missing required field \'{fld_name}\' for type \'{base}\'");')
+                lines.append('    } else {')
+                lines.append(f'        any _fv_{fld_name} = _v["{fld_name}"];')
+                if is_opt:
+                    lines.append(f'        if (_fv_{fld_name} != null) {{')
+                else:
+                    lines.append(f'        if (_fv_{fld_name} == null) {{ throw("[Cryo JSON] invalid field \'{fld_name}\' for type \'{base}\': expected {fld_type}"); }}')
+                if fbase == 'int':
+                    lines.append(f'            if (typeof(_fv_{fld_name}) != "int") {{ throw("[Cryo JSON] invalid field \'{fld_name}\' for type \'{base}\': expected {fld_type}"); }}')
+                elif fbase == 'number':
+                    lines.append(f'            string _ft_{fld_name} = typeof(_fv_{fld_name}); if (_ft_{fld_name} != "int" && _ft_{fld_name} != "number") {{ throw("[Cryo JSON] invalid field \'{fld_name}\' for type \'{base}\': expected {fld_type}"); }}')
+                elif fbase == 'string':
+                    lines.append(f'            if (typeof(_fv_{fld_name}) != "string") {{ throw("[Cryo JSON] invalid field \'{fld_name}\' for type \'{base}\': expected {fld_type}"); }}')
+                elif fbase == 'bool':
+                    lines.append(f'            if (typeof(_fv_{fld_name}) != "bool") {{ throw("[Cryo JSON] invalid field \'{fld_name}\' for type \'{base}\': expected {fld_type}"); }}')
+                elif fbase.endswith('[]') or fbase.startswith('map<') or fbase in self._struct_field_types:
+                    sub_idx = self._json_validator(fbase)
+                    if sub_idx is not None:
+                        lines.append(f'            __jval_{sub_idx}(_fv_{fld_name});')
+                if is_opt:
+                    lines.append('        }')
+                lines.append('    }')
+        lines.append("    return _v;")
+        lines.append("}")
+
+        from lexer import Lexer as _Lexer
+        from parser import Parser as _Parser
+        prog = _Parser(_Lexer('\n'.join(lines)).tokenize()).parse()
+        fn_decl = prog.statements[0]
+        self._pending_lambdas[pending_slot] = (fname, fn_decl.params, fn_decl.body)
+        return idx
 
     def _compile_lambda(self, lam: Lambda):
         """Reserve a function index for a lambda and queue its body, so its
@@ -938,9 +1031,13 @@ class CodeGenPyro:
             self._expr(n.operand)
             self._emit(OP_UNWRAP); return
         if isinstance(n, CastExpr):
-            # types are dynamic in the VM: 'expr as T' is identity.
-            # json_decode(s) as T -> decodes to dynamic value (structs
-            # are maps, so field access works by indexing).
+            # Phase 16 / B5 (L-05): validate `json_decode(s) as T` against T's schema.
+            if isinstance(n.expr, CallExpr) and n.expr.callee == 'json_decode':
+                vidx = self._json_validator(n.target_type)
+                self._expr(n.expr)
+                if vidx is not None:
+                    self._emit(OP_CALL, (vidx, 1))
+                return
             self._expr(n.expr); return
         if isinstance(n, BinaryExpr):
             self._binary(n); return

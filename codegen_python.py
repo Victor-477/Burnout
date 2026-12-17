@@ -488,6 +488,93 @@ def _cryo_json_encode(v):
     return _json.dumps(_cryo_json_norm(v), ensure_ascii=False, separators=(',', ':'))
 
 
+def _cryo_typeof(v):
+    if v is None: return "null"
+    if isinstance(v, bool): return "bool"
+    if isinstance(v, int): return "int"
+    if isinstance(v, float): return "number"
+    if isinstance(v, str): return "string"
+    if isinstance(v, list): return "array"
+    if isinstance(v, dict): return "map"
+    if callable(v): return "fn"
+    return "unknown"
+
+
+def _cryo_json_check(val, spec, type_name, structs, field_ctx=None):
+    is_opt = spec.endswith('?')
+    base = spec[:-1] if is_opt else spec
+    if val is None:
+        if is_opt:
+            return None
+        if field_ctx:
+            raise _CryoThrow(f"[Cryo JSON] invalid field '{field_ctx[0]}' for type '{field_ctx[1]}': expected {spec}")
+        raise _CryoThrow(f"[Cryo JSON] invalid value for type '{type_name}'")
+    if base == 'any':
+        return val
+    if base == 'int':
+        if not _cryo_is_int(val):
+            if field_ctx:
+                raise _CryoThrow(f"[Cryo JSON] invalid field '{field_ctx[0]}' for type '{field_ctx[1]}': expected {spec}")
+            raise _CryoThrow(f"[Cryo JSON] invalid value for type '{type_name}'")
+        return val
+    if base == 'number':
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            if field_ctx:
+                raise _CryoThrow(f"[Cryo JSON] invalid field '{field_ctx[0]}' for type '{field_ctx[1]}': expected {spec}")
+            raise _CryoThrow(f"[Cryo JSON] invalid value for type '{type_name}'")
+        return float(val)
+    if base == 'string':
+        if not isinstance(val, str):
+            if field_ctx:
+                raise _CryoThrow(f"[Cryo JSON] invalid field '{field_ctx[0]}' for type '{field_ctx[1]}': expected {spec}")
+            raise _CryoThrow(f"[Cryo JSON] invalid value for type '{type_name}'")
+        return val
+    if base == 'bool':
+        if not isinstance(val, bool):
+            if field_ctx:
+                raise _CryoThrow(f"[Cryo JSON] invalid field '{field_ctx[0]}' for type '{field_ctx[1]}': expected {spec}")
+            raise _CryoThrow(f"[Cryo JSON] invalid value for type '{type_name}'")
+        return val
+    if base.endswith('[]'):
+        if not isinstance(val, list):
+            if field_ctx:
+                raise _CryoThrow(f"[Cryo JSON] invalid field '{field_ctx[0]}' for type '{field_ctx[1]}': expected {spec}")
+            raise _CryoThrow(f"[Cryo JSON] invalid value for type '{type_name}'")
+        et = base[:-2]
+        for x in val:
+            _cryo_json_check(x, et, et, structs)
+        return val
+    if base.startswith('map<') and base.endswith('>'):
+        if not isinstance(val, dict):
+            if field_ctx:
+                raise _CryoThrow(f"[Cryo JSON] invalid field '{field_ctx[0]}' for type '{field_ctx[1]}': expected {spec}")
+            raise _CryoThrow(f"[Cryo JSON] invalid value for type '{type_name}'")
+        return val
+    if base in structs:
+        if not isinstance(val, dict):
+            if field_ctx:
+                raise _CryoThrow(f"[Cryo JSON] invalid field '{field_ctx[0]}' for type '{field_ctx[1]}': expected {spec}")
+            raise _CryoThrow(f"[Cryo JSON] invalid value for type '{type_name}'")
+        for fname, ftype in structs[base]:
+            if fname not in val:
+                if ftype.endswith('?'):
+                    val[fname] = None
+                else:
+                    raise _CryoThrow(f"[Cryo JSON] missing required field '{fname}' for type '{base}'")
+            else:
+                _cryo_json_check(val[fname], ftype, ftype, structs, field_ctx=(fname, base))
+        return val
+    return val
+
+
+def _cryo_json_decode_validated(s, target_type, structs):
+    try:
+        val = _json.loads(s)
+    except Exception:
+        raise _CryoThrow("[Cryo JSON] invalid JSON")
+    return _cryo_json_check(val, target_type, target_type, structs)
+
+
 def _cryo_json_decode(s):
     try:
         return _json.loads(s)
@@ -685,6 +772,7 @@ class CodeGenPython:
         self._in_try_fn = False
         self._cur_fn_ret: Optional[str] = None
         self._var_types: Dict[str, str] = {}
+        self._struct_field_types: Dict[str, List[Tuple[str, str]]] = {}
 
     @property
     def _safe_mode(self) -> bool:
@@ -721,6 +809,8 @@ class CodeGenPython:
         for st in program.statements:
             if isinstance(st, FunctionDecl):
                 self._user_fns.add(st.name)
+            elif isinstance(st, StructDecl):
+                self._struct_field_types[st.name] = [(f.name, f.field_type) for f in st.fields]
             elif isinstance(st, EnumDecl):
                 has_data = any(m.fields for m in st.members)
                 if has_data:
@@ -1239,6 +1329,10 @@ class CodeGenPython:
             return f"_cryo_unwrap({self._expr(node.operand)})"
 
         if isinstance(node, CastExpr):
+            if isinstance(node.expr, CallExpr) and node.expr.callee == 'json_decode':
+                src_e = self._expr(node.expr.args[0]) if node.expr.args else '""'
+                sdict = repr(self._struct_field_types)
+                return f"_cryo_json_decode_validated({src_e}, {json.dumps(node.target_type)}, {sdict})"
             e = self._expr(node.expr)
             t = node.target_type
             if t == 'int': return f"_cryo_to_int({e})"
@@ -1393,6 +1487,7 @@ class CodeGenPython:
         if name == 'sha256': return f"_cryo_sha256({A(0)})"
         if name == 'hmac_sha256': return f"_cryo_hmac_sha256({A(0)}, {A(1)})"
         if name == 'random_token': return f"_cryo_random_token({A(0)})"
+        if name == 'typeof': return f"_cryo_typeof({A(0)})"
 
         # Enum variant constructor or unknown callable
         return f"{pyid(name)}({', '.join(self._expr(x) for x in a)})"

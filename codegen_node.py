@@ -173,6 +173,7 @@ class CodeGenNode:
         self._ntmp = 0                 # fresh temporaries ('?' propagation)
         self._imported_langs: Set[str] = set()
         self._zero_arg_enums: Set[str] = set()
+        self._struct_field_types: Dict[str, List[Tuple[str, str]]] = {}
 
     # ── util ────────────────────────────────────────────────
     def _emit(self, line: str):
@@ -212,6 +213,7 @@ class CodeGenNode:
                 self._cur, self._indent = self._enums, 0
                 self._enum(node)
             elif isinstance(node, StructDecl):
+                self._struct_field_types[node.name] = [(f.name, f.field_type) for f in node.fields]
                 pass  # structs = literal objects; no declaration necessary
             elif isinstance(node, SkillDecl):
                 self._err("'skill' (LLM) is not supported in the node backend; "
@@ -296,6 +298,50 @@ class CodeGenNode:
                   "  }",
                   "  return String(v);",
                   "}", ""]
+        if 'jsonval' in self._helpers:
+            H += [
+                "function cryoTypeOf(v) {",
+                '  if (v === null || v === undefined) return "null";',
+                '  if (typeof v === "boolean") return "bool";',
+                '  if (typeof v === "number") return Number.isInteger(v) ? "int" : "number";',
+                '  if (typeof v === "string") return "string";',
+                '  if (Array.isArray(v)) return "array";',
+                '  if (typeof v === "function") return "fn";',
+                '  if (typeof v === "object") return "map";',
+                '  return "unknown";',
+                "}",
+                "function cryoJSONCheck(val, spec, typeName, structs, fctx) {",
+                '  const isOpt = spec.endsWith("?");',
+                '  const base = isOpt ? spec.slice(0, -1) : spec;',
+                '  const fail = () => { if (fctx) throw "[Cryo JSON] invalid field \'" + fctx[0] + "\' for type \'" + fctx[1] + "\': expected " + spec; throw "[Cryo JSON] invalid value for type \'" + typeName + "\'"; };',
+                '  if (val === null || val === undefined) { if (isOpt) return null; fail(); }',
+                '  if (base === "any") return val;',
+                '  if (base === "int") { if (typeof val !== "number" || !Number.isInteger(val)) fail(); return val; }',
+                '  if (base === "number") { if (typeof val !== "number") fail(); return val; }',
+                '  if (base === "string") { if (typeof val !== "string") fail(); return val; }',
+                '  if (base === "bool") { if (typeof val !== "boolean") fail(); return val; }',
+                '  if (base.endsWith("[]")) { if (!Array.isArray(val)) fail(); const et = base.slice(0, -2); for (const x of val) cryoJSONCheck(x, et, et, structs, null); return val; }',
+                '  if (base.startsWith("map<") && base.endsWith(">")) { if (typeof val !== "object" || Array.isArray(val)) fail(); return val; }',
+                '  if (Object.prototype.hasOwnProperty.call(structs, base)) {',
+                '    if (typeof val !== "object" || Array.isArray(val)) fail();',
+                '    for (const [fn, ft] of structs[base]) {',
+                '      if (!Object.prototype.hasOwnProperty.call(val, fn)) {',
+                '        if (ft.endsWith("?")) { val[fn] = null; } else { throw "[Cryo JSON] missing required field \'" + fn + "\' for type \'" + base + "\'"; }',
+                '      } else {',
+                '        cryoJSONCheck(val[fn], ft, ft, structs, [fn, base]);',
+                '      }',
+                '    }',
+                '    return val;',
+                '  }',
+                '  return val;',
+                "}",
+                "function cryoJSONDecodeValidated(s, targetType, structs) {",
+                '  let val;',
+                '  try { val = JSON.parse(s); } catch (e) { throw "[Cryo JSON] invalid JSON"; }',
+                '  return cryoJSONCheck(val, targetType, targetType, structs, null);',
+                "}",
+                "",
+            ]
         if 'jsonenc' in self._helpers:
             # 12.10 — JSON.stringify emits an object's keys in INSERTION order,
             # so `json_encode({"total":3,"cliente":1})` printed a different
@@ -804,6 +850,11 @@ class CodeGenNode:
             fields = ", ".join(f"{k}: {self._expr(v)}" for k, v in n.fields)
             return "{" + fields + "}"
         if isinstance(n, CastExpr):
+            if isinstance(n.expr, CallExpr) and n.expr.callee == 'json_decode':
+                self._helpers.add('jsonval')
+                src_e = self._expr(n.expr.args[0]) if n.expr.args else '""'
+                sjson = json.dumps(self._struct_field_types)
+                return f"cryoJSONDecodeValidated({src_e}, {json.dumps(n.target_type)}, {sjson})"
             return self._expr(n.expr)   # types are dynamic in JS
         if isinstance(n, UnwrapExpr):
             if self.safe:
@@ -1089,6 +1140,9 @@ class CodeGenNode:
         if c == 'random_token' and len(a) == 1:
             self._require('crypto')
             return f"(({A(0)}) <= 0 ? '' : crypto.randomBytes(Math.trunc({A(0)})).toString('hex'))"
+        if c == 'typeof' and len(a) == 1:
+            self._helpers.add('jsonval')
+            return f"cryoTypeOf({A(0)})"
         if c == 'read_file' and len(a) == 1:
             self._require('fs')
             self._helpers.add('sandbox')
