@@ -159,8 +159,8 @@ with tempfile.TemporaryDirectory(prefix="cryo_f37_") as tmp:
                   rc == 0 and out == expect,
                   f"rc={rc} out={out!r} err={err!r}")
 
-    print("\n[#37] int64 overflow catchable with canonical messages")
-    for be in [b for b in backends if b != "node"]:
+    print("\n[#37/#35] int64 overflow catchable with canonical messages (all engines incl. node BigInt)")
+    for be in backends:
         rc, out, err = run_artifact(tmp, "overflow", OVERFLOW_SRC, be)
         check(f"overflow (+ - *) caught identically on {be}",
               rc == 0 and out == OVERFLOW_EXPECT,

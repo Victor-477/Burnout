@@ -641,14 +641,14 @@ check("node function + return",
 check("node for-each -> of",
       "of nums" in gen_node("int[] nums=[1,2]; int s=0; for (int v in nums){ s+=v; }"))
 check("node struct -> object literal",
-      "{x: 3, y: 4}" in gen_node("struct P{int x; int y;} P p = new P{x:3,y:4};"))
+      "{x: 3n, y: 4n}" in gen_node("struct P{int x; int y;} P p = new P{x:3,y:4};"))
 check("node map -> object + has/keys",
       'Object.prototype.hasOwnProperty' in gen_node(
           'map<string,int> m = {"a":1}; bool h = has(m,"a");'))
 check("node enum -> const idx",
       "const Cor_VERDE = 1" in gen_node("enum Cor{VERMELHO,VERDE,AZUL} Cor c = Cor_VERDE;"))
 # inference de types: int/int -> division integer; number -> float
-check("node int/int -> cryoIDiv (division integer)", "cryoIDiv(" in gen_node("int x = 10 / 2;"))
+check("node int/int -> cryoDiv (BigInt integer division)", "cryoDiv(" in gen_node("int x = 10 / 2;"))
 check("node number/number -> cryoDiv (float)",
       "cryoDiv(" in gen_node("number x = 10.0 / 2.0;"))
 check("node array index bounds-check", "cryoIndex(" in gen_node("int[] a=[1,2]; int v = a[0];"))
@@ -1610,15 +1610,11 @@ check("they take two arguments, and say so", 'takes 2 arguments' in _ck_arity)
 # wrote: being told about 9223372036854775807 after typing
 # checked_add(1, 2) sends someone hunting their own source for a number
 # that is not in it.
-_ck_node = ''
-try:
-    gen_node('print(checked_add(1, 2) ?? 0);' + chr(10))
-except Exception as _e:
-    _ck_node = str(_e)
-check("C1: node refuses checked_add, naming the builtin",
-      'checked_add()' in _ck_node and 'node backend' in _ck_node)
-check("C1: and does not blame a literal the user did not write",
-      '9223372036854775807' not in _ck_node)
+_ck_node = gen_node('print(checked_add(1, 2) ?? 0);' + chr(10))
+check("C1/#28: node compiles checked_add with 64-bit BigInt",
+      '9223372036854775807n' in _ck_node and '__cryo_checked_add' in _ck_node)
+check("C1/#28: node emits BigInt int64 overflow guard",
+      '_chkI64' in _ck_node)
 # NO GUARD MAY ITSELF OVERFLOW. A bound spelled `a + b > MAX` has already
 # done the thing it exists to prevent, so the helpers contain no bare
 # addition or multiplication outside the single guarded operation they end
@@ -1669,7 +1665,7 @@ check("node: round does NOT use Math.round directly",
 check("node: and the helper is emitted",
       'function cryoRound' in _rnd_js)
 check("node: the helper mirrors the magnitude",
-      '-Math.round(-x)' in _rnd_js)
+      '-Math.round(-n)' in _rnd_js)
 # floor/ceil/abs/sqrt still go straight through — only round was wrong.
 _oth_js = gen_node('print(floor(-2.5)); print(ceil(-2.5)); print(abs(-2));' + chr(10))
 check("node: floor/ceil/abs still map straight to Math",
@@ -1813,7 +1809,7 @@ check("go: index_of uses slices.Index", "slices.Index(" in _cgo)
 _cnd = gen_node(_co)
 check("node: sort spreads then .sort", ".sort((" in _cnd)
 check("node: reverse spreads then .reverse", ".reverse()" in _cnd)
-check("node: index_of uses .indexOf", ".indexOf(" in _cnd)
+check("node: index_of uses BigInt findIndex + cryoEq", ".findIndex(" in _cnd and "cryoEq(" in _cnd)
 check("c: index_of compiles", "cryo_index_of_" in gen_c('int[] a = [1]; print(index_of(a, 1));'))
 check("c: sort compiles", "cryo_sort_" in gen_c('int[] a = [3,1]; print(len(sort(a)));'))
 try:
@@ -1839,7 +1835,7 @@ check("go: sum helper emitted", "func cryoSum" in _g2)
 _n2 = gen_node(_s2)
 check("node: pad_start uses Unicode-aware cryoPad", "cryoPad(" in _n2)
 check("node: concat spreads", "..." in _n2)
-check("node: sum uses reduce", ".reduce(" in _n2)
+check("node: sum uses cryoSum (BigInt-aware)", "cryoSum(" in _n2)
 # Was a refusal assertion; cryo_str_pad_start has existed since 10.4.
 check("c: pad_start reaches cryo_str_pad_start",
       'cryo_str_pad_start(' in gen_c('print(pad_start("7", 3, "0"));' + chr(10)))

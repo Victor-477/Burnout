@@ -1357,57 +1357,42 @@ print("\n── C1: checked arithmetic ──")
 # spacing is 2048, so `a > mx - b` compares two values that round
 # together. The small-value cases below passed on node while the
 # feature was broken there, which is exactly how it went unnoticed.
-_CK = ('pyro', 'go')
+_CK = ('pyro', 'node', 'go', 'python')
 _MXMN = 'int MX = 9223372036854775807;\nint MN = -9223372036854775807 - 1;\n'
+
+agree("ISSUES/28: exact int64 literals past 2^53 agree across pyro/node/go/python",
+      'int a = 9223372036854775807; int b = 9007199254740993;\nprint(a); print(b);\n',
+      backends=_CK, expect="9223372036854775807\n9007199254740993")
 
 agree("checked_add at and past the top",
       _MXMN + 'print(checked_add(2, 3) ?? -999); print(checked_add(MX, 0) ?? -999);\nprint(checked_add(MX, 1) ?? -999);\n',
-      backends=('pyro', 'go'), expect="5\n9223372036854775807\n-999")
+      backends=_CK, expect="5\n9223372036854775807\n-999")
 
 agree("checked_add at and past the bottom",
       _MXMN + 'print(checked_add(MN, 1) ?? -999); print(checked_add(MN, -1) ?? -999);\n',
-      backends=('pyro', 'go'), expect="-9223372036854775807\n-999")
+      backends=_CK, expect="-9223372036854775807\n-999")
 
 agree("checked_sub at both ends",
       _MXMN + 'print(checked_sub(10, 3) ?? -999); print(checked_sub(MN, 1) ?? -999);\nprint(checked_sub(MX, -1) ?? -999); print(checked_sub(0, MN) ?? -999);\n',
-      backends=('pyro', 'go'), expect="7\n-999\n-999\n-999")
+      backends=_CK, expect="7\n-999\n-999\n-999")
 
-# MIN * -1 is the case a guard written over absolute values gets wrong,
-# because abs(MIN) is itself the overflow. MIN * 1 is NOT an overflow and
-# must come back.
 agree("checked_mul and the MIN * -1 asymmetry",
       _MXMN + 'print(checked_mul(6, 7) ?? -999); print(checked_mul(MX, 2) ?? -999);\nprint(checked_mul(MN, -1) ?? -999); print(checked_mul(-1, MN) ?? -999);\nprint(checked_mul(MN, 1) ?? -999);\n',
-      backends=('pyro', 'go'),
+      backends=_CK,
       expect="42\n-999\n-999\n-999\n-9223372036854775808")
 
-# The sharpest pair in the whole set: -2^62 * 2 is EXACTLY MIN and must be
-# allowed, one step further must not. A conservative guard passes every
-# other case here and fails this one.
 agree("the guard is exact at MIN, not merely conservative",
       'print(checked_mul(-4611686018427387904, 2) ?? -999);\nprint(checked_mul(-4611686018427387905, 2) ?? -999);\nprint(checked_mul(4611686018427387903, 2) ?? -999);\nprint(checked_mul(4611686018427387904, 2) ?? -999);\n',
-      backends=('pyro', 'go'),
+      backends=_CK,
       expect="-9223372036854775808\n-999\n9223372036854775806\n-999")
 
 agree("zero short-circuits before any sign analysis",
       _MXMN + 'print(checked_mul(0, MN) ?? -999); print(checked_mul(MN, 0) ?? -999);\n',
-      backends=('pyro', 'go'), expect="0\n0")
+      backends=_CK, expect="0\n0")
 
 agree("the sign combinations",
       'print(checked_mul(-3, -4) ?? -999); print(checked_mul(3, -4) ?? -999);\nprint(checked_mul(-3, 4) ?? -999); print(checked_add(-5, -7) ?? -999);\n',
       backends=_CK, expect="12\n-12\n-12\n-12")
-
-# Pinning the REFUSAL, not just node's absence from the tuples above. An
-# absent backend proves nothing — it looks identical to nobody having got
-# round to adding it.
-_ck_work = tempfile.mkdtemp(prefix='cryo_ck_')
-_ck_r = _compile(_ck_work, 'print(checked_add(1, 2) ?? 0);' + chr(10),
-                 'node', os.path.join(_ck_work, 'p.js'))
-_ck_msg = (_ck_r.stdout + _ck_r.stderr)
-check("checked_* is refused on node rather than silently wrong",
-      _ck_r.returncode != 0 and 'checked_add()' in _ck_msg, _ck_msg[:200])
-check("…and the message names the backend, not a literal the user wrote",
-      'node backend' in _ck_msg and '9223372036854775807' not in _ck_msg,
-      _ck_msg[:200])
 
 agree("checked arithmetic reaches cpp too",
       'print(checked_add(2, 3) ?? -999); print(checked_mul(6, 7) ?? -999);\nprint(checked_mul(4611686018427387904, 2) ?? -999);\n',
@@ -2167,12 +2152,12 @@ agree("ISSUES/37: div/mod/array-oob/string-oob/unwrap/assert/throw caught with c
              "t37\n"
              "SURVIVED")
 
-agree("ISSUES/37: int64 overflow (+ - *) caught with canonical text",
+agree("ISSUES/37 + ISSUES/35: int64 overflow (+ - *) caught with canonical text everywhere",
       'try { int a = 9223372036854775807; int b = 1; int c = a + b; print(c); } catch (string e) { print(e); }\n'
       'try { int a = -9223372036854775807; int b = 5; int c = a - b; print(c); } catch (string e) { print(e); }\n'
       'try { int a = 9223372036854775807; int b = 2; int c = a * b; print(c); } catch (string e) { print(e); }\n'
       'print("SURVIVED");\n',
-      backends=('pyro', 'go', 'python'),
+      backends=('pyro', 'node', 'go', 'python'),
       expect="[Cryo Security] Overflow: integer addition\n"
              "[Cryo Security] Overflow: integer subtraction\n"
              "[Cryo Security] Overflow: integer multiplication\n"

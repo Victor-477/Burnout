@@ -240,7 +240,7 @@ class CodeGenNode:
         has_data = any(len(m.fields) > 0 for m in n.members)
         if not has_data:
             for i, m in enumerate(n.members):
-                self._emit(f"const {n.name}_{m.name} = {i};")
+                self._emit(f"const {n.name}_{m.name} = {i}n;")
                 # 12.9 — the BARE name too. Only the qualified constant was
                 # emitted, so `enum E { A, B } E e = A;` referenced an
                 # undefined `A` — it compiled and then failed at run time,
@@ -270,6 +270,112 @@ class CodeGenNode:
 
     def _helper_defs(self) -> List[str]:
         H: List[str] = []
+        if 'arith' in self._helpers:
+            safe_flag = 'true' if self.safe else 'false'
+            H += [
+                "const _I64_MIN = -(1n << 63n), _I64_MAX = (1n << 63n) - 1n;",
+                f"const _CRYO_SAFE = {safe_flag};",
+                "function _chkI64(r, op) {",
+                "  if (_CRYO_SAFE && (r < _I64_MIN || r > _I64_MAX)) throw '[Cryo Security] Overflow: integer ' + op;",
+                "  return _CRYO_SAFE ? r : BigInt.asIntN(64, r);",
+                "}",
+                "function cryoAdd(a, b) {",
+                "  if (typeof a === 'string' || typeof b === 'string') return cryoStr(a) + cryoStr(b);",
+                "  if (typeof a === 'bigint' && typeof b === 'bigint') return _chkI64(a + b, 'addition');",
+                "  return Number(a) + Number(b);",
+                "}",
+                "function cryoSub(a, b) {",
+                "  if (typeof a === 'bigint' && typeof b === 'bigint') return _chkI64(a - b, 'subtraction');",
+                "  return Number(a) - Number(b);",
+                "}",
+                "function cryoMul(a, b) {",
+                "  if (typeof a === 'bigint' && typeof b === 'bigint') return _chkI64(a * b, 'multiplication');",
+                "  return Number(a) * Number(b);",
+                "}",
+                "function cryoNeg(a) {",
+                "  if (typeof a === 'bigint') return _chkI64(-a, 'negation');",
+                "  return -Number(a);",
+                "}",
+                "function cryoInc(a, d) {",
+                "  if (typeof a === 'bigint') return _chkI64(a + BigInt(d), d > 0 ? 'addition' : 'subtraction');",
+                "  return Number(a) + d;",
+                "}",
+                "function cryoEq(a, b) {",
+                "  if (a === b) return true;",
+                "  if ((typeof a === 'bigint' && typeof b === 'number') || (typeof a === 'number' && typeof b === 'bigint')) return a == b;",
+                "  return false;",
+                "}",
+                "function cryoBit(a, b, op) {",
+                "  const x = BigInt(a), y = BigInt(b);",
+                "  if (op === '&') return BigInt.asIntN(64, x & y);",
+                "  if (op === '|') return BigInt.asIntN(64, x | y);",
+                "  if (op === '^') return BigInt.asIntN(64, x ^ y);",
+                "  if (op === '<<') return BigInt.asIntN(64, x << (y & 63n));",
+                "  if (op === '>>') return BigInt.asIntN(64, x >> (y & 63n));",
+                "  return 0n;",
+                "}",
+                "function cryoBNot(a) { return BigInt.asIntN(64, ~BigInt(a)); }",
+                "function cryoDiv(a, b) {",
+                "  if (typeof a === 'bigint' && typeof b === 'bigint') {",
+                "    if (b === 0n) throw '[Cryo Security] DivByZero: integer division';",
+                "    if (_CRYO_SAFE && a === _I64_MIN && b === -1n) throw '[Cryo Security] Overflow: INT64_MIN / -1';",
+                "    return a / b;",
+                "  }",
+                "  return Number(a) / Number(b);",
+                "}",
+                "function cryoMod(a, b) {",
+                "  if (typeof a === 'bigint' && typeof b === 'bigint') {",
+                "    if (b === 0n) throw '[Cryo Security] DivByZero: modulo';",
+                "    if (a === _I64_MIN && b === -1n) return 0n;",
+                "    return a % b;",
+                "  }",
+                "  return Number(a) % Number(b);",
+                "}",
+                "function cryoToInt(v) {",
+                "  if (typeof v === 'bigint') return v;",
+                "  if (typeof v === 'boolean') return v ? 1n : 0n;",
+                "  if (typeof v === 'number') return BigInt(Math.trunc(v));",
+                "  if (typeof v === 'string') {",
+                "    const s = v.trim();",
+                "    if (/^[+-]?\\d+$/.test(s)) {",
+                "      const bi = BigInt(s);",
+                "      if (bi < _I64_MIN || bi > _I64_MAX) throw '[Cryo Security] to_int: integer out of int64 range';",
+                "      return bi;",
+                "    }",
+                "    const f = Number(s);",
+                "    if (s !== '' && Number.isFinite(f)) return BigInt(Math.trunc(f));",
+                "    throw '[Cryo Security] to_int: invalid integer';",
+                "  }",
+                "  return BigInt(Math.trunc(Number(v)));",
+                "}",
+                "function cryoAbs(x) { return typeof x === 'bigint' ? (x < 0n ? _chkI64(-x, 'negation') : x) : Math.abs(Number(x)); }",
+                "function cryoMin(a, b) { if (typeof a === 'bigint' && typeof b === 'bigint') return a < b ? a : b; return Math.min(Number(a), Number(b)); }",
+                "function cryoMax(a, b) { if (typeof a === 'bigint' && typeof b === 'bigint') return a > b ? a : b; return Math.max(Number(a), Number(b)); }",
+                "function cryoClamp(x, lo, hi) { return cryoMax(lo, cryoMin(x, hi)); }",
+                "function cryoSign(x) { return x > 0 ? 1n : (x < 0 ? -1n : 0n); }",
+                "function cryoGcd(a, b) {",
+                "  let x = BigInt(a); if (x < 0n) x = -x;",
+                "  let y = BigInt(b); if (y < 0n) y = -y;",
+                "  while (y !== 0n) { const t = x % y; x = y; y = t; }",
+                "  return x;",
+                "}",
+                "function cryoSum(arr) {",
+                "  let allInt = true;",
+                "  for (const v of arr) { if (typeof v !== 'bigint') { allInt = false; break; } }",
+                "  if (allInt) { let s = 0n; for (const v of arr) s = cryoAdd(s, v); return s; }",
+                "  let s = 0; for (const v of arr) s += Number(v); return s;",
+                "}",
+                "function cryoSort(arr) {",
+                "  return [...arr].sort((x, y) => {",
+                "    const nx = typeof x === 'number' || typeof x === 'bigint';",
+                "    const ny = typeof y === 'number' || typeof y === 'bigint';",
+                "    if (nx && ny) return x < y ? -1 : x > y ? 1 : 0;",
+                "    const sx = String(x), sy = String(y);",
+                "    return sx < sy ? -1 : sx > sy ? 1 : 0;",
+                "  });",
+                "}",
+                "",
+            ]
         if 'str' in self._helpers:
             # value_to_string (PYRO_RUNTIME.md §3.1). JS has three different
             # native renderings for a container and none of them is the
@@ -298,12 +404,25 @@ class CodeGenNode:
                   "  }",
                   "  return String(v);",
                   "}", ""]
+        if 'jsonparse' in self._helpers or 'jsonval' in self._helpers:
+            H += [
+                "function cryoJSONParse(s) {",
+                "  return JSON.parse(s, (k, v, ctx) => {",
+                "    if (typeof v === 'number' && ctx && ctx.source && /^-?\\d+$/.test(ctx.source)) {",
+                "      try { const bi = BigInt(ctx.source); if (bi >= -(1n << 63n) && bi <= (1n << 63n) - 1n) return bi; } catch (_) {}",
+                "    }",
+                "    return v;",
+                "  });",
+                "}",
+                "",
+            ]
         if 'jsonval' in self._helpers:
             H += [
                 "function cryoTypeOf(v) {",
                 '  if (v === null || v === undefined) return "null";',
                 '  if (typeof v === "boolean") return "bool";',
-                '  if (typeof v === "number") return Number.isInteger(v) ? "int" : "number";',
+                '  if (typeof v === "bigint") return "int";',
+                '  if (typeof v === "number") return "number";',
                 '  if (typeof v === "string") return "string";',
                 '  if (Array.isArray(v)) return "array";',
                 '  if (typeof v === "function") return "fn";',
@@ -316,11 +435,11 @@ class CodeGenNode:
                 '  const fail = () => { if (fctx) throw "[Cryo JSON] invalid field \'" + fctx[0] + "\' for type \'" + fctx[1] + "\': expected " + spec; throw "[Cryo JSON] invalid value for type \'" + typeName + "\'"; };',
                 '  if (val === null || val === undefined) { if (isOpt) return null; fail(); }',
                 '  if (base === "any") return val;',
-                '  if (base === "int") { if (typeof val !== "number" || !Number.isInteger(val)) fail(); return val; }',
-                '  if (base === "number") { if (typeof val !== "number") fail(); return val; }',
+                '  if (base === "int") { if (typeof val !== "bigint") fail(); return val; }',
+                '  if (base === "number") { if (typeof val !== "number" && typeof val !== "bigint") fail(); return Number(val); }',
                 '  if (base === "string") { if (typeof val !== "string") fail(); return val; }',
                 '  if (base === "bool") { if (typeof val !== "boolean") fail(); return val; }',
-                '  if (base.endsWith("[]")) { if (!Array.isArray(val)) fail(); const et = base.slice(0, -2); for (const x of val) cryoJSONCheck(x, et, et, structs, null); return val; }',
+                '  if (base.endsWith("[]")) { if (!Array.isArray(val)) fail(); const et = base.slice(0, -2); for (let i = 0; i < val.length; i++) val[i] = cryoJSONCheck(val[i], et, et, structs, null); return val; }',
                 '  if (base.startsWith("map<") && base.endsWith(">")) { if (typeof val !== "object" || Array.isArray(val)) fail(); return val; }',
                 '  if (Object.prototype.hasOwnProperty.call(structs, base)) {',
                 '    if (typeof val !== "object" || Array.isArray(val)) fail();',
@@ -328,7 +447,7 @@ class CodeGenNode:
                 '      if (!Object.prototype.hasOwnProperty.call(val, fn)) {',
                 '        if (ft.endsWith("?")) { val[fn] = null; } else { throw "[Cryo JSON] missing required field \'" + fn + "\' for type \'" + base + "\'"; }',
                 '      } else {',
-                '        cryoJSONCheck(val[fn], ft, ft, structs, [fn, base]);',
+                '        val[fn] = cryoJSONCheck(val[fn], ft, ft, structs, [fn, base]);',
                 '      }',
                 '    }',
                 '    return val;',
@@ -337,32 +456,24 @@ class CodeGenNode:
                 "}",
                 "function cryoJSONDecodeValidated(s, targetType, structs) {",
                 '  let val;',
-                '  try { val = JSON.parse(s); } catch (e) { throw "[Cryo JSON] invalid JSON"; }',
+                '  try { val = cryoJSONParse(s); } catch (e) { throw "[Cryo JSON] invalid JSON"; }',
                 '  return cryoJSONCheck(val, targetType, targetType, structs, null);',
                 "}",
                 "",
             ]
         if 'jsonenc' in self._helpers:
-            # 12.10 — JSON.stringify emits an object's keys in INSERTION order,
-            # so `json_encode({"total":3,"cliente":1})` printed a different
-            # string here than on pyro and go, from identical source. That is
-            # invariant 1 broken in the most visible place there is: the
-            # program's output.
-            #
-            # Sorting is the rule the rest of the system already follows —
-            # cryoStr above orders "maps and structs alike" by the key's own
-            # text — and it is the one that makes output reproducible. The only
-            # oddity was that json_encode did not follow it.
-            H += ["function cryoJSONSort(v) {",
-                  "  if (Array.isArray(v)) return v.map(cryoJSONSort);",
-                  '  if (v && typeof v === "object") {',
-                  "    const o = {};",
-                  "    for (const k of Object.keys(v).sort()) o[k] = cryoJSONSort(v[k]);",
-                  "    return o;",
-                  "  }",
-                  "  return v;",
-                  "}",
-                  "function cryoJSONEncode(v) { return JSON.stringify(cryoJSONSort(v)); }", ""]
+            H += ["function cryoJSONEncode(v) {",
+                  '  if (v === null || v === undefined) return "null";',
+                  '  if (typeof v === "boolean") return v ? "true" : "false";',
+                  '  if (typeof v === "bigint") return v.toString();',
+                  '  if (typeof v === "number") return Number.isFinite(v) ? (Object.is(v, -0) ? "-0" : String(v)) : "null";',
+                  '  if (typeof v === "string") return JSON.stringify(v);',
+                  '  if (Array.isArray(v)) return "[" + v.map(cryoJSONEncode).join(",") + "]";',
+                  '  if (typeof v === "object") {',
+                  '    return "{" + Object.keys(v).sort().map(k => JSON.stringify(k) + ":" + cryoJSONEncode(v[k])).join(",") + "}";',
+                  '  }',
+                  '  return "null";',
+                  "}", ""]
         if 'sandbox' in self._helpers:
             # Mirrors cryoSandboxGuard() in the go backend, including the
             # PYRO_SANDBOX=1 override: the environment can only TIGHTEN the
@@ -378,47 +489,15 @@ class CodeGenNode:
                   "}", ""]
         if 'len' in self._helpers:
             H += ["function cryoLen(x) {",
-                  "  if (x == null) return 0;",
-                  "  if (Array.isArray(x)) return x.length;",
-                  "  if (typeof x === 'string') return !/[\\uD800-\\uDFFF]/.test(x) ? x.length : Array.from(x).length;",
-                  "  return Object.keys(x).length;",
-                  "}", ""]
-        if 'div' in self._helpers:
-            # NOT a guarded division. This helper is reached only when the
-            # operands are not statically both `int`, i.e. float division —
-            # and float division by zero is IEEE on every other engine: the
-            # Pyro VM and the go backend both yield +Inf, which
-            # PYRO_RUNTIME.md §1 specifies. Throwing here made `1.0 / 0.0`
-            # print `+Inf` on pyro and abort on node, and the message it threw
-            # was in Portuguese on top of that.
-            #
-            # It cannot do better by inspecting the values: JavaScript has one
-            # number type, so a genuine `1.0` is indistinguishable from `1` and
-            # any runtime integer test would abort on the float case it exists
-            # to allow. The integer case is dispatched statically to cryoIDiv.
-            H += ["function cryoDiv(a, b) {",
-                  "  return a / b;   // float division: +Inf, as the VM does",
+                  "  if (x == null) return 0n;",
+                  "  if (Array.isArray(x)) return BigInt(x.length);",
+                  "  if (typeof x === 'string') return BigInt(!/[\\uD800-\\uDFFF]/.test(x) ? x.length : Array.from(x).length);",
+                  "  return BigInt(Object.keys(x).length);",
                   "}", ""]
         if 'round' in self._helpers:
-            # HALF AWAY FROM ZERO, which is what the VM does (Go's
-            # math.Round) and therefore what go, c and cpp do too.
-            # JavaScript's Math.round breaks ties toward +Infinity, so
-            # Math.round(-0.5) is -0, Math.round(-1.5) is -1 and
-            # Math.round(-2.5) is -2 — a different answer from every
-            # other engine for every negative half. For an ERP that is a
-            # monetary divergence: a credit or a discount of -0.5 rounds
-            # one way here and the other way everywhere else.
-            #
-            # Mirroring the magnitude keeps -0, NaN and -Infinity alone:
-            # -0 < 0 is false, NaN < 0 is false, and -Math.round(Infinity)
-            # is -Infinity.
             H += ["function cryoRound(x) {",
-                  "  return x < 0 ? -Math.round(-x) : Math.round(x);",
-                  "}", ""]
-        if 'idiv' in self._helpers:
-            H += ["function cryoIDiv(a, b) {",
-                  "  if (b === 0) throw '[Cryo Security] DivByZero: integer division';",
-                  "  return Math.trunc(a / b);   // integer division (truncates toward zero)",
+                  "  const n = Number(x);",
+                  "  return n < 0 ? -Math.round(-n) : Math.round(n);",
                   "}", ""]
         if 'index' in self._helpers:
             # 12.13 — the VM's text, verbatim. This used to be in Portuguese
@@ -431,75 +510,88 @@ class CodeGenNode:
             # array one, which is what made node report an array-shaped message
             # for `"ab"[5]`.
             H += ["function cryoIndex(a, i) {",
-                  "  if (i < 0 || i >= a.length)",
-                  "    throw '[Cryo Security] IndexError: index ' + i + ' out of bounds (len=' + a.length + ')';",
-                  "  return a[i];",
+                  "  const bi = typeof i === 'bigint' ? i : BigInt(Math.trunc(i));",
+                  "  if (bi < 0n || bi >= BigInt(a.length))",
+                  "    throw '[Cryo Security] IndexError: index ' + bi + ' out of bounds (len=' + a.length + ')';",
+                  "  return a[Number(bi)];",
                   "}", ""]
         if 'strindex' in self._helpers:
             H += ["function cryoStrIndex(s, i) {",
-                  "  if (i < 0) throw '[Cryo Security] IndexError: string index out of bounds';",
+                  "  const bi = typeof i === 'bigint' ? i : BigInt(Math.trunc(i));",
+                  "  if (bi < 0n) throw '[Cryo Security] IndexError: string index out of bounds';",
                   "  if (!/[\\uD800-\\uDFFF]/.test(s)) {",
-                  "    if (i >= s.length) throw '[Cryo Security] IndexError: string index out of bounds';",
-                  "    return s[i];",
+                  "    if (bi >= BigInt(s.length)) throw '[Cryo Security] IndexError: string index out of bounds';",
+                  "    return s[Number(bi)];",
                   "  }",
                   "  const cs = Array.from(s);",
-                  "  if (i >= cs.length) throw '[Cryo Security] IndexError: string index out of bounds';",
-                  "  return cs[i];",
+                  "  if (bi >= BigInt(cs.length)) throw '[Cryo Security] IndexError: string index out of bounds';",
+                  "  return cs[Number(bi)];",
                   "}", ""]
         if 'setindex' in self._helpers:
-            # The VM's SET message carries no (len=…); the C VM mirrors that
-            # asymmetry too, so it is the shape to match, not to tidy up.
             H += ["function cryoSetIndex(a, i, v) {",
-                  "  if (i < 0 || i >= a.length)",
-                  "    throw '[Cryo Security] IndexError: index ' + i + ' out of bounds';",
-                  "  a[i] = v;",
+                  "  const bi = typeof i === 'bigint' ? i : BigInt(Math.trunc(i));",
+                  "  if (bi < 0n || bi >= BigInt(a.length))",
+                  "    throw '[Cryo Security] IndexError: index ' + bi + ' out of bounds';",
+                  "  a[Number(bi)] = v;",
                   "}", ""]
+        if 'rawidx' in self._helpers:
+            H += ["function cryoIdxKey(o, k) { return Array.isArray(o) ? Number(k) : k; }", ""]
         if 'substr' in self._helpers:
             H += ["function cryoSubstr(s, i, n) {",
                   "  s = String(s);",
-                  "  if (i < 0) i = 0;",
-                  "  if (n === 0) return '';",
+                  "  let bi = typeof i === 'bigint' ? i : BigInt(Math.trunc(i));",
+                  "  let bn = typeof n === 'bigint' ? n : BigInt(Math.trunc(n));",
+                  "  if (bi < 0n) bi = 0n;",
+                  "  if (bn === 0n) return '';",
                   "  if (!/[\\uD800-\\uDFFF]/.test(s)) {",
-                  "    if (i > s.length) i = s.length;",
-                  "    let end = n < 0 ? s.length : Math.min(s.length, i + n);",
-                  "    return s.slice(i, end);",
+                  "    const bl = BigInt(s.length);",
+                  "    if (bi >= bl) return '';",
+                  "    const st = Number(bi);",
+                  "    const en = bn < 0n ? s.length : (bn < bl - bi ? st + Number(bn) : s.length);",
+                  "    return s.slice(st, en);",
                   "  }",
                   "  const cs = Array.from(s);",
-                  "  if (i > cs.length) i = cs.length;",
-                  "  const end = n < 0 ? cs.length : Math.min(cs.length, i + n);",
-                  "  return cs.slice(i, end).join('');",
+                  "  const bl = BigInt(cs.length);",
+                  "  if (bi >= bl) return '';",
+                  "  const st = Number(bi);",
+                  "  const en = bn < 0n ? cs.length : (bn < bl - bi ? st + Number(bn) : cs.length);",
+                  "  return cs.slice(st, en).join('');",
                   "}", ""]
         if 'strfind' in self._helpers:
             H += ["function cryoStrFind(s, sub) {",
                   "  s = String(s); sub = String(sub);",
                   "  const idx = s.indexOf(sub);",
-                  "  if (idx < 0) return -1;",
-                  "  return !/[\\uD800-\\uDFFF]/.test(s) ? idx : Array.from(s.slice(0, idx)).length;",
+                  "  if (idx < 0) return -1n;",
+                  "  return BigInt(!/[\\uD800-\\uDFFF]/.test(s) ? idx : Array.from(s.slice(0, idx)).length);",
                   "}", ""]
         if 'pad' in self._helpers:
             H += ["function cryoPad(s, w, pad, atStart) {",
-                  "  s = String(s); pad = String(pad);",
+                  "  s = String(s); pad = String(pad); const wn = Number(w);",
                   "  const cs = !/[\\uD800-\\uDFFF]/.test(s) ? s.length : Array.from(s).length;",
                   "  const cp = !/[\\uD800-\\uDFFF]/.test(pad) ? null : Array.from(pad);",
                   "  const pl = cp ? cp.length : pad.length;",
-                  "  if (cs >= w || pl === 0) return s;",
-                  "  const need = w - cs;",
+                  "  if (cs >= wn || pl === 0) return s;",
+                  "  const need = wn - cs;",
                   "  const full = Math.floor(need / pl), rem = need % pl;",
                   "  const filler = pad.repeat(full) + (rem > 0 ? (cp ? cp.slice(0, rem).join('') : pad.slice(0, rem)) : '');",
                   "  return atStart ? filler + s : s + filler;",
                   "}", ""]
         if 'slice' in self._helpers:
             H += ["function cryoSlice(a, s, e) {",
+                  "  let bs = typeof s === 'bigint' ? s : BigInt(Math.trunc(s));",
+                  "  let be = typeof e === 'bigint' ? e : BigInt(Math.trunc(e));",
+                  "  if (bs < 0n) bs = 0n;",
                   "  if (typeof a === 'string') {",
-                  "    if (s < 0) s = 0;",
-                  "    if (e <= s) return '';",
-                  "    if (!/[\\uD800-\\uDFFF]/.test(a)) { if (e > a.length) e = a.length; return s >= e ? '' : a.slice(s, e); }",
-                  "    const cs = Array.from(a);",
-                  "    if (e > cs.length) e = cs.length;",
-                  "    return s >= e ? '' : cs.slice(s, e).join('');",
+                  "    if (be <= bs) return '';",
+                  "    if (!/[\\uD800-\\uDFFF]/.test(a)) {",
+                  "      const bl = BigInt(a.length); if (be > bl) be = bl;",
+                  "      return bs >= be ? '' : a.slice(Number(bs), Number(be));",
+                  "    }",
+                  "    const cs = Array.from(a); const bl = BigInt(cs.length); if (be > bl) be = bl;",
+                  "    return bs >= be ? '' : cs.slice(Number(bs), Number(be)).join('');",
                   "  }",
-                  "  const n = a.length; if (s < 0) s = 0; if (e > n) e = n; if (s > e) s = e;",
-                  "  return a.slice(s, e);",
+                  "  const bl = BigInt(a.length); if (be > bl) be = bl; if (bs > be) bs = be;",
+                  "  return a.slice(Number(bs), Number(be));",
                   "}", ""]
         if 'urlcodec' in self._helpers:
             # url_decode/url_encode work on UTF-8 BYTES on the VMs (natives
@@ -544,11 +636,7 @@ class CodeGenNode:
                   "  }",
                   "  return s.split(old).join(rep);",
                   "}", ""]
-        if 'mod' in self._helpers:
-            H += ["function cryoMod(a, b) {",
-                  "  if (b === 0) throw '[Cryo Security] DivByZero: modulo';",
-                  "  return a % b;",
-                  "}", ""]
+
         if 'unwrap' in self._helpers:
             H += ["function cryoUnwrap(x) {",
                   "  if (x == null) throw '[Cryo Security] unwrap of null value';",
@@ -565,11 +653,12 @@ class CodeGenNode:
                   "}",
                   "function cryoRandom() { return Number(cryoSplitMix64Next() >> 11n) / 9007199254740992.0; }",
                   "function cryoRandomInt(lo, hi) {",
-                  "  if (hi < lo) { let t = lo; lo = hi; hi = t; }",
-                  "  let span = BigInt(hi - lo + 1);",
-                  "  return lo + Number(cryoSplitMix64Next() % span);",
+                  "  let a = BigInt(lo), b = BigInt(hi);",
+                  "  if (b < a) { const t = a; a = b; b = t; }",
+                  "  const span = b - a + 1n;",
+                  "  return a + (cryoSplitMix64Next() % span);",
                   "}",
-                  "function cryoSeed(n) { _cryoPrngState = BigInt(n); }", ""]
+                  "function cryoSeed(n) { _cryoPrngState = BigInt.asUintN(64, BigInt(n)); }", ""]
         return H
 
     # ── functions ─────────────────────────────────────────────
@@ -638,13 +727,15 @@ class CodeGenNode:
                 self._emit(f"cryoSetIndex({self._expr(n.obj)}, {self._expr(n.index)}, "
                            f"{self._expr(n.value)});")
             else:
-                self._emit(f"{self._expr(n.obj)}[{self._expr(n.index)}] = {self._expr(n.value)};")
+                self._helpers.add('rawidx')
+                o = self._expr(n.obj)
+                self._emit(f"{o}[cryoIdxKey({o}, {self._expr(n.index)})] = {self._expr(n.value)};")
         elif isinstance(n, FieldAssignment):
             self._emit(f"{self._expr(n.obj)}.{n.field} = {self._expr(n.value)};")
         elif isinstance(n, CompoundAssignment):
-            self._emit(f"{jsid(n.name)} {n.op} {self._expr(n.value)};")
+            self._emit(self._compound_str(n) + ";")
         elif isinstance(n, Increment):
-            self._emit(f"{jsid(n.name)}{n.op};")
+            self._emit(self._inc_str(n) + ";")
         elif isinstance(n, Return):
             if isinstance(n.value, TryExpr):
                 okv = self._node_try(n.value.operand)
@@ -822,12 +913,33 @@ class CodeGenNode:
         if isinstance(n, Assignment):
             return f"{jsid(n.name)} = {self._expr(n.value)}"
         if isinstance(n, CompoundAssignment):
-            return f"{jsid(n.name)} {n.op} {self._expr(n.value)}"
+            return self._compound_str(n)
         if isinstance(n, Increment):
-            return f"{jsid(n.name)}{n.op}"
+            return self._inc_str(n)
         if isinstance(n, FieldAssignment):
             return f"{self._expr(n.obj)}.{n.field} = {self._expr(n.value)}"
         return self._expr(n)
+
+    def _compound_str(self, n: CompoundAssignment) -> str:
+        self._helpers.add('arith')
+        self._helpers.add('str')
+        nm = jsid(n.name)
+        val = self._expr(n.value)
+        op = n.op[:-1]
+        if op == '+': return f"{nm} = cryoAdd({nm}, {val})"
+        if op == '-': return f"{nm} = cryoSub({nm}, {val})"
+        if op == '*': return f"{nm} = cryoMul({nm}, {val})"
+        if op == '/': return f"{nm} = cryoDiv({nm}, {val})"
+        if op == '%': return f"{nm} = cryoMod({nm}, {val})"
+        if op in ('&', '|', '^', '<<', '>>'): return f"{nm} = cryoBit({nm}, {val}, '{op}')"
+        return f"{nm} {n.op} {val}"
+
+    def _inc_str(self, n: Increment) -> str:
+        self._helpers.add('arith')
+        self._helpers.add('str')
+        nm = jsid(n.name)
+        delta = 1 if n.op == '++' else -1
+        return f"{nm} = cryoInc({nm}, {delta})"
 
     # ── expressions ──────────────────────────────────────────
     def _expr(self, n: Node) -> str:
@@ -844,6 +956,14 @@ class CodeGenNode:
         if isinstance(n, BinaryExpr):
             return self._binary(n)
         if isinstance(n, UnaryExpr):
+            if n.op == '-':
+                self._helpers.add('arith')
+                self._helpers.add('str')
+                return f"cryoNeg({self._expr(n.operand)})"
+            if n.op == '~':
+                self._helpers.add('arith')
+                self._helpers.add('str')
+                return f"cryoBNot({self._expr(n.operand)})"
             return f"({n.op}{self._expr(n.operand)})"
         if isinstance(n, TernaryExpr):
             return (f"({self._expr(n.condition)} ? {self._expr(n.then_value)}"
@@ -856,10 +976,12 @@ class CodeGenNode:
             return f"{self._expr(n.callee)}({args})"
         if isinstance(n, MethodCallExpr):
             args = ', '.join(self._expr(a) for a in n.args)
+            if n.method == 'push':
+                return f"BigInt({self._expr(n.obj)}.push({args}))"
             return f"{self._expr(n.obj)}.{n.method}({args})"
         if isinstance(n, FieldAccess):
             if n.field == 'length':
-                return f"{self._expr(n.obj)}.length"
+                return f"BigInt({self._expr(n.obj)}.length)"
             # 12.9 — `Status.ATIVO` is a qualified ENUM MEMBER, not a field
             # read. Resolved here at compile time to the constant the enum
             # declared, rather than emitting a runtime object for the enum:
@@ -882,7 +1004,9 @@ class CodeGenNode:
             if self.safe and ot.endswith('[]'):
                 self._helpers.add('index')
                 return f"cryoIndex({self._expr(n.obj)}, {self._expr(n.index)})"
-            return f"{self._expr(n.obj)}[{self._expr(n.index)}]"
+            self._helpers.add('rawidx')
+            o = self._expr(n.obj)
+            return f"{o}[cryoIdxKey({o}, {self._expr(n.index)})]"
         if isinstance(n, ArrayLiteral):
             return "[" + ", ".join(self._expr(e) for e in n.elements) + "]"
         if isinstance(n, MapLiteral):
@@ -948,8 +1072,6 @@ class CodeGenNode:
     # have had to find the wrong number. ISSUES/28 holds the decision about
     # whether node should instead carry BigInt; this does not pre-empt it,
     # it removes the silent case meanwhile.
-    _JS_SAFE_INT = (1 << 53) - 1
-
     def _literal(self, n: Literal) -> str:
         if n.kind == 'string':
             return json.dumps(n.value, ensure_ascii=False)
@@ -957,58 +1079,38 @@ class CodeGenNode:
             return 'true' if n.value else 'false'
         if n.kind == 'null':
             return 'null'
-        if n.kind == 'int' and isinstance(n.value, int) \
-                and abs(n.value) > self._JS_SAFE_INT:
-            where = getattr(self, "_in_fn", None)
-            if where and where.startswith("__cryo_"):
-                # The literal is inside a front-end desugaring, not in
-                # anything the user typed. Name the BUILTIN.
-                self._err(
-                    f"{where[7:]}() needs 64-bit integers and cannot work "
-                    f"on the node backend: a JavaScript number is exact "
-                    f"only to {self._JS_SAFE_INT}, so the limit it "
-                    f"compares against is not representable and an "
-                    f"overflow would go undetected. Use --backend go, "
-                    f"pyro or c. See ISSUES/28.")
-            self._err(
-                f"the integer {n.value} does not fit in a JavaScript number "
-                f"(exact only to {self._JS_SAFE_INT}), so the node backend "
-                f"would emit a different value silently; use --backend go, "
-                f"pyro or c, or keep the value within "
-                f"±{self._JS_SAFE_INT}. See ISSUES/28.")
-        return str(n.value)   # int / float
+        if n.kind == 'int':
+            return f"{n.value}n"
+        return str(n.value)   # float
 
     def _binary(self, n: BinaryExpr) -> str:
         l = self._expr(n.left)
         r = self._expr(n.right)
         op = n.op
         if op == '==':
-            return f"({l} === {r})"
+            self._helpers.update(('arith', 'str'))
+            return f"cryoEq({l}, {r})"
         if op == '!=':
-            return f"({l} !== {r})"
-        if op == '/':
-            int_div = (self._t.infer(n.left) == 'int' and self._t.infer(n.right) == 'int')
-            if self.safe:
-                if int_div:
-                    self._helpers.add('idiv'); return f"cryoIDiv({l}, {r})"
-                self._helpers.add('div'); return f"cryoDiv({l}, {r})"
-            return f"Math.trunc({l} / {r})" if int_div else f"({l} / {r})"
-        if op == '%' and self.safe:
-            self._helpers.add('mod')
-            return f"cryoMod({l}, {r})"
-        # string concatenation converts the non-string operand via cryoStr.
-        # Leaving it to JS `+` gave "A" + [0,1,2] === "A0,1,2" and
-        # "M" + {a:1} === "M[object Object]"; the Go backend already routes
-        # this through its own cryoStr, so node was the odd one out.
+            self._helpers.update(('arith', 'str'))
+            return f"(!cryoEq({l}, {r}))"
         if op == '+':
-            lt, rt = self._t.infer(n.left), self._t.infer(n.right)
-            if (lt == 'string') != (rt == 'string'):
-                self._helpers.add('str')
-                if lt == 'string':
-                    r = f"cryoStr({r})"
-                else:
-                    l = f"cryoStr({l})"
-                return f"({l} + {r})"
+            self._helpers.update(('arith', 'str'))
+            return f"cryoAdd({l}, {r})"
+        if op == '-':
+            self._helpers.update(('arith', 'str'))
+            return f"cryoSub({l}, {r})"
+        if op == '*':
+            self._helpers.update(('arith', 'str'))
+            return f"cryoMul({l}, {r})"
+        if op == '/':
+            self._helpers.update(('arith', 'str'))
+            return f"cryoDiv({l}, {r})"
+        if op == '%':
+            self._helpers.update(('arith', 'str'))
+            return f"cryoMod({l}, {r})"
+        if op in ('&', '|', '^', '<<', '>>'):
+            self._helpers.update(('arith', 'str'))
+            return f"cryoBit({l}, {r}, '{op}')"
         return f"({l} {op} {r})"
 
     def _call(self, n: CallExpr) -> str:
@@ -1037,30 +1139,41 @@ class CodeGenNode:
             self._helpers.add('len')
             return f"cryoLen({A(0)})"
         if c == 'byte_len':
-            return f"Buffer.byteLength(String({A(0)}), 'utf8')"
+            return f"BigInt(Buffer.byteLength(String({A(0)}), 'utf8'))"
         if c == 'to_string':
             self._helpers.add('str')
             return f"cryoStr({A(0)})"
         if c == 'to_int':
-            return f"Math.trunc(Number({A(0)}))"
+            self._helpers.update(('arith', 'str'))
+            return f"cryoToInt({A(0)})"
         if c == 'to_number':
             return f"Number({A(0)})"
         if c == 'round':
             self._helpers.add('round')     # not Math.round; see cryoRound
             return f"cryoRound({args})"
-        if c in ('sqrt', 'pow', 'abs', 'min', 'max', 'floor', 'ceil'):
-            jsname = {'sqrt': 'sqrt', 'pow': 'pow', 'abs': 'abs', 'min': 'min',
-                      'max': 'max', 'floor': 'floor', 'ceil': 'ceil'}[c]
-            return f"Math.{jsname}({args})"
+        if c == 'abs':
+            self._helpers.update(('arith', 'str'))
+            return f"cryoAbs({A(0)})"
+        if c == 'min':
+            self._helpers.update(('arith', 'str'))
+            return f"cryoMin({A(0)}, {A(1)})"
+        if c == 'max':
+            self._helpers.update(('arith', 'str'))
+            return f"cryoMax({A(0)}, {A(1)})"
+        if c in ('sqrt', 'pow', 'floor', 'ceil'):
+            num_args = ', '.join(f"Number({self._expr(x)})" for x in a)
+            return f"Math.{c}({num_args})"
         if c == 'clamp':
-            return f"Math.max({A(1)}, Math.min({A(0)}, {A(2)}))"
+            self._helpers.update(('arith', 'str'))
+            return f"cryoClamp({A(0)}, {A(1)}, {A(2)})"
         if c == 'sign':
-            return f"Math.sign({A(0)})"
+            self._helpers.update(('arith', 'str'))
+            return f"cryoSign({A(0)})"
         if c == 'gcd':
-            return (f"((a,b)=>{{a=Math.abs(a);b=Math.abs(b);"
-                    f"while(b){{const t=a%b;a=b;b=t;}}return a;}})({A(0)}, {A(1)})")
+            self._helpers.update(('arith', 'str'))
+            return f"cryoGcd({A(0)}, {A(1)})"
         if c == 'hypot':
-            return f"Math.hypot({A(0)}, {A(1)})"
+            return f"Math.hypot(Number({A(0)}), Number({A(1)}))"
         if c == 'upper':
             return f"String({A(0)}).toUpperCase()"
         if c == 'lower':
@@ -1073,9 +1186,9 @@ class CodeGenNode:
             self._helpers.add('strfind')
             return f"cryoStrFind({A(0)}, {A(1)})"
         if c == 'now_ms':
-            return "Date.now()"
+            return "BigInt(Date.now())"
         if c == 'monotonic_ms':
-            return "Math.floor(performance.now())"
+            return "BigInt(Math.floor(performance.now()))"
         if c == 'random':
             self._helpers.add('prng'); return "cryoRandom()"
         if c == 'random_int' and len(a) == 2:
@@ -1097,7 +1210,7 @@ class CodeGenNode:
         if c == 'ends_with':
             return f"String({A(0)}).endsWith({A(1)})"
         if c == 'repeat':
-            return f"String({A(0)}).repeat(Math.max(0, {A(1)}))"
+            return f"String({A(0)}).repeat(Math.max(0, Number({A(1)})))"
         if c == 'has':
             return f"Object.prototype.hasOwnProperty.call({A(0)}, {A(1)})"
         if c == 'keys':
@@ -1108,17 +1221,16 @@ class CodeGenNode:
             return f"Object.keys({A(0)}).sort()"
         # ── stateless collection ops (Phase 10.2) ──
         if c == 'sort':
-            # numbers sort numerically, everything else by string form (matches the VM)
-            return (f"[...{A(0)}].sort((x,y)=>{{const nx=typeof x===\"number\",ny=typeof y===\"number\";"
-                    f"if(nx&&ny)return x-y;const sx=String(x),sy=String(y);"
-                    f"return sx<sy?-1:sx>sy?1:0;}})")
+            self._helpers.update(('arith', 'str'))
+            return f"cryoSort({A(0)})"
         if c == 'reverse':
             return f"[...{A(0)}].reverse()"
         if c == 'slice':
             self._helpers.add('slice')
             return f"cryoSlice({A(0)}, {A(1)}, {A(2)})"
         if c == 'index_of':
-            return f"({A(0)}).indexOf({A(1)})"
+            self._helpers.update(('arith', 'str'))
+            return f"BigInt(({A(0)}).findIndex(e => cryoEq(e, {A(1)})))"
         if c == 'pad_start':
             self._helpers.add('pad')
             return f"cryoPad({A(0)}, {A(1)}, {A(2)}, true)"
@@ -1132,16 +1244,19 @@ class CodeGenNode:
             fn = 'cryoUrlDecode' if c == 'url_decode' else 'cryoUrlEncode'
             return f"{fn}({A(0)})"
         if c == 'count':
-            return f"({A(0)}).filter(e=>e==={A(1)}).length"
+            self._helpers.update(('arith', 'str'))
+            return f"BigInt(({A(0)}).filter(e => cryoEq(e, {A(1)})).length)"
         if c == 'sum':
-            return f"({A(0)}).reduce((s,v)=>s+v, 0)"
+            self._helpers.update(('arith', 'str'))
+            return f"cryoSum({A(0)})"
         if c == 'remove':
             return f"(delete {A(0)}[{A(1)}])"
         if c == 'json_encode':
             self._helpers.add('jsonenc')
             return f"cryoJSONEncode({A(0)})"
         if c == 'json_decode':
-            return f"JSON.parse({A(0)})"
+            self._helpers.add('jsonparse')
+            return f"cryoJSONParse({A(0)})"
         # ── Filesystem & process natives (Roadmap 11.7) ──
         if c == 'file_exists' and len(a) == 1:
             self._require('fs')
@@ -1166,7 +1281,7 @@ class CodeGenNode:
             return f"(cryoSandboxGuard('delete_file()'), " + f"((function(){{ try {{ if (fs.statSync({A(0)}).isDirectory()) return false; fs.unlinkSync({A(0)}); return true; }} catch(e) {{ return false; }} }})()))"
         if c == 'file_size' and len(a) == 1:
             self._require('fs')
-            return f"((function(){{ try {{ return fs.statSync({A(0)}).size; }} catch(e) {{ return -1; }} }})())"
+            return f"((function(){{ try {{ return BigInt(fs.statSync({A(0)}).size); }} catch(e) {{ return -1n; }} }})())"
         if c == 'write_file' and len(a) == 2:
             self._require('fs')
             self._helpers.add('sandbox')
@@ -1185,7 +1300,7 @@ class CodeGenNode:
             return f"crypto.createHmac('sha256', String({A(0)})).update(String({A(1)}), 'utf8').digest('hex')"
         if c == 'random_token' and len(a) == 1:
             self._require('crypto')
-            return f"(({A(0)}) <= 0 ? '' : crypto.randomBytes(Math.trunc({A(0)})).toString('hex'))"
+            return f"(Number({A(0)}) <= 0 ? '' : crypto.randomBytes(Math.trunc(Number({A(0)}))).toString('hex'))"
         if c == 'typeof' and len(a) == 1:
             self._helpers.add('jsonval')
             return f"cryoTypeOf({A(0)})"
