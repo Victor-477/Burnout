@@ -453,7 +453,8 @@ def compile_file(input_path: str,
                  sign_key: bytes | None = None,
                  dis: bool = False,
                  run: bool = False,
-                 opt_report: bool = False) -> str:
+                 opt_report: bool = False,
+                 show_code: bool = False) -> str:
 
     if abi is None:
         abi = default_abi()
@@ -595,6 +596,21 @@ def compile_file(input_path: str,
     else:
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(code)
+
+    if show_code:
+        if isinstance(code, (bytes, bytearray)):
+            if backend == 'pyro':
+                import disasm_pyro as _disasm_pyro
+                print(f"\n── Generated Pyro IR ({len(code)} bytes): {output_path} ──")
+                print(_disasm_pyro.disassemble(bytes(code)))
+            else:
+                print(f"\n── Generated binary ({backend}, {len(code)} bytes): {output_path} ──")
+        else:
+            lines = str(code).splitlines()
+            w = max(3, len(str(len(lines))))
+            print(f"\n── Generated [{backend} / {'SAFE' if safe else 'UNSAFE'}] ({len(lines)} lines, {len(str(code).encode('utf-8'))} bytes): {output_path} ──")
+            for idx, ln in enumerate(lines, 1):
+                print(f"{idx:>{w}} | {ln}")
 
     modo = 'SAFE' if safe else 'UNSAFE'
     if verbose:
@@ -833,6 +849,10 @@ def main() -> None:
                          'command line is visible to every process on the machine)')
     ap.add_argument('--dis', action='store_true',
                     help='Disassembles the generated Pyro bytecode (pyro backend)')
+    ap.add_argument('--show-code', action='store_true',
+                    help='Print generated target code (with line numbers) or Pyro IR disassembly after compiling')
+    ap.add_argument('--backends', metavar='B1,B2,...',
+                    help='Compile the same input to multiple comma-separated backends in one invocation')
     ap.add_argument('--tokens', action='store_true', help='Print tokens')
     ap.add_argument('--ast',    action='store_true', help='Print AST')
     ap.add_argument('-v', '--verbose', action='store_true', help='Verbose output')
@@ -929,6 +949,53 @@ def main() -> None:
     if not args.no_banner:
         print(BANNER)
 
+    if args.backends:
+        import time as _time
+        targets = [b.strip().lower() for b in args.backends.split(',') if b.strip()]
+        out_dir = args.output or 'build'
+        os.makedirs(out_dir, exist_ok=True)
+        base = os.path.splitext(os.path.basename(args.input))[0]
+        rows = []
+        any_fail = False
+        for be in targets:
+            ext = {'asm': '.s', 'go': '.go', 'pyro': '.pyro', 'node': '.js',
+                   'python': '.py', 'st': '.scl' if args.emit == 'scl' else '.st',
+                   'scl': '.scl', 'c': '.c', 'wasm': '.wasm', 'csharp': '.cs',
+                   'cpp': '.cpp', 'frontend': '.html'}.get(be, '.' + be)
+            out_path = os.path.join(out_dir, base + ext)
+            t0 = _time.perf_counter()
+            try:
+                compile_file(
+                    args.input,
+                    output_path = out_path,
+                    backend     = be,
+                    safe        = not args.unsafe,
+                    abi         = args.abi,
+                    verbose     = False,
+                    audit       = False,
+                    sandbox     = args.sandbox,
+                    optimize    = not args.no_opt,
+                    use_cache   = not args.no_cache,
+                    emit_only   = True,
+                    emit        = args.emit,
+                    assets      = collect_assets(args.assets) if args.assets else None,
+                    sign_key    = load_sign_key(args.sign) if args.sign else None,
+                    dis         = False,
+                    run         = False,
+                    opt_report  = False,
+                    show_code   = args.show_code,
+                )
+                sz = os.path.getsize(out_path) if os.path.isfile(out_path) else 0
+                rows.append((be, 'OK', sz, (_time.perf_counter() - t0) * 1000.0, out_path))
+            except Exception as exc:
+                any_fail = True
+                rows.append((be, 'FAIL', 0, (_time.perf_counter() - t0) * 1000.0, str(exc).splitlines()[0]))
+        print(f"── Multi-Backend Build: {args.input} ──")
+        print(f"  {'BACKEND':<10} {'STATUS':<6} {'BYTES':>9} {'TIME':>9}  ARTIFACT / ERROR")
+        for be, st, sz, ms, info in rows:
+            print(f"  {be:<10} {st:<6} {sz:>9} {ms:>7.1f}ms  {info}")
+        sys.exit(1 if any_fail else 0)
+
     try:
         compile_file(
             args.input,
@@ -952,6 +1019,7 @@ def main() -> None:
             dis         = args.dis,
             run         = args.run,
             opt_report  = args.opt_report,
+            show_code   = args.show_code,
         )
     except LexerError     as e:
         # `path` is set when the error is in an imported module (L-15).

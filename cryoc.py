@@ -61,6 +61,10 @@ if __name__ == '__main__':
         # Phase 16 / A3 — scaffold a new Cryo project (lib, cli, web, plugin-emp)
         import scaffold as _scaffold
         sys.exit(_scaffold.main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'inspect':
+        # Inspect tokens, AST, Pyro IR/disassembly, generated target code, or multi-backend comparison
+        import inspect_cmd as _inspect
+        sys.exit(_inspect.main(sys.argv[2:]))
     elif len(sys.argv) > 1 and sys.argv[1] == 'explain':
         # Phase 16 / A2 — explain a stable diagnostic code (e.g. CRY-E0202)
         import diagnostics as _dx
