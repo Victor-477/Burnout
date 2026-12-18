@@ -254,10 +254,34 @@ template <class T> void set_at(const Arr<T>& a, int64_t i, const T& v) {
     (*a)[static_cast<size_t>(i)] = v;
 }
 
+inline size_t utf8_step(const std::string& s, size_t pos) {
+    unsigned char c = static_cast<unsigned char>(s[pos]);
+    if (c < 0x80) return 1;
+    size_t n = 1;
+    if      ((c & 0xE0) == 0xC0) n = 2;
+    else if ((c & 0xF0) == 0xE0) n = 3;
+    else if ((c & 0xF8) == 0xF0) n = 4;
+    if (pos + n > s.size()) n = 1;
+    return n;
+}
+
+inline int64_t utf8_char_len(const std::string& s, size_t limit) {
+    int64_t n = 0;
+    for (size_t i = 0; i < limit; ) { i += utf8_step(s, i); ++n; }
+    return n;
+}
+
 inline std::string char_at(const std::string& s, int64_t i) {
-    if (i < 0 || static_cast<size_t>(i) >= s.size())
-        abort_with("[Cryo Security] IndexError: string index out of bounds");
-    return std::string(1, s[static_cast<size_t>(i)]);
+    if (i >= 0) {
+        int64_t ci = 0;
+        for (size_t bp = 0; bp < s.size(); ) {
+            size_t step = utf8_step(s, bp);
+            if (ci == i) return s.substr(bp, step);
+            bp += step; ++ci;
+        }
+    }
+    abort_with("[Cryo Security] IndexError: string index out of bounds");
+    return "";
 }
 
 template <class T> T unwrap(const std::shared_ptr<T>& p) {
@@ -295,6 +319,9 @@ template <class K, class V> int64_t len(const Map<K, V>& m) {
     return m ? static_cast<int64_t>(m->size()) : 0;
 }
 inline int64_t len(const std::string& s) {
+    return utf8_char_len(s, s.size());
+}
+inline int64_t byte_len(const std::string& s) {
     return static_cast<int64_t>(s.size());
 }
 
@@ -396,7 +423,7 @@ inline bool contains(const std::string& s, const std::string& sub) {
 }
 inline int64_t find(const std::string& s, const std::string& sub) {
     size_t p = s.find(sub);
-    return p == std::string::npos ? -1 : static_cast<int64_t>(p);
+    return p == std::string::npos ? -1 : utf8_char_len(s, p);
 }
 inline bool starts_with(const std::string& s, const std::string& p) {
     return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
@@ -410,30 +437,42 @@ inline std::string repeat(const std::string& s, int64_t n) {
     for (int64_t i = 0; i < n; ++i) out += s;
     return out;
 }
-inline std::string pad_start(const std::string& s, int64_t w, const std::string& p) {
-    if (p.empty() || static_cast<int64_t>(s.size()) >= w) return s;
-    std::string fill;
-    while (static_cast<int64_t>(fill.size() + s.size()) < w) fill += p;
-    return fill.substr(0, static_cast<size_t>(w - (int64_t)s.size())) + s;
-}
-inline std::string pad_end(const std::string& s, int64_t w, const std::string& p) {
-    if (p.empty() || static_cast<int64_t>(s.size()) >= w) return s;
-    std::string out = s;
-    while (static_cast<int64_t>(out.size()) < w) out += p;
-    return out.substr(0, static_cast<size_t>(w));
-}
 inline std::string substr(const std::string& s, int64_t start, int64_t n) {
     if (start < 0) start = 0;
-    if (start > (int64_t)s.size()) start = (int64_t)s.size();
-    int64_t end = start + (n < 0 ? 0 : n);
-    if (end > (int64_t)s.size()) end = (int64_t)s.size();
-    return s.substr((size_t)start, (size_t)(end - start));
+    if (n == 0) return "";
+    size_t bs = s.size(), be = s.size();
+    int64_t ci = 0, taken = 0;
+    bool started = false;
+    for (size_t bp = 0; bp < s.size(); ) {
+        if (!started && ci == start) { bs = bp; started = true; if (n < 0) { be = s.size(); break; } }
+        if (started && n > 0) { if (taken == n) { be = bp; break; } ++taken; }
+        bp += utf8_step(s, bp); ++ci;
+    }
+    if (!started || bs >= be) return "";
+    return s.substr(bs, be - bs);
 }
 inline std::string slice_str(const std::string& s, int64_t a, int64_t b) {
     if (a < 0) a = 0;
-    if (b > (int64_t)s.size()) b = (int64_t)s.size();
-    if (b < a) b = a;
-    return s.substr((size_t)a, (size_t)(b - a));
+    if (b <= a) return "";
+    return substr(s, a, b - a);
+}
+inline std::string pad_start(const std::string& s, int64_t w, const std::string& p) {
+    int64_t sc = len(s), pc = len(p);
+    if (pc == 0 || sc >= w) return s;
+    int64_t need = w - sc;
+    std::string fill;
+    while (len(fill) + pc <= need) fill += p;
+    if (len(fill) < need) fill += substr(p, 0, need - len(fill));
+    return fill + s;
+}
+inline std::string pad_end(const std::string& s, int64_t w, const std::string& p) {
+    int64_t sc = len(s), pc = len(p);
+    if (pc == 0 || sc >= w) return s;
+    int64_t need = w - sc;
+    std::string fill;
+    while (len(fill) + pc <= need) fill += p;
+    if (len(fill) < need) fill += substr(p, 0, need - len(fill));
+    return s + fill;
 }
 inline std::string replace_all(const std::string& s, const std::string& old,
                                const std::string& rep) {

@@ -161,6 +161,7 @@ NATIVES = {
     'sha256':       (69, 1), 'hmac_sha256':  (70, 2),
     'random_token': (71, 1), 'append_file':  (72, 2),
     'typeof':       (73, 1),
+    'byte_len':     (74, 1),
 }
 
 def _isize(op: int) -> int:
@@ -1357,6 +1358,28 @@ class CodeGenPyro:
             # pure push followed by POP: eliminates both
             if (i + 1 < n and op in _PUSH_PURE and code[i + 1][0] == OP_POP):
                 i += 2; changed = True; continue
+            # NOT + JMPF -> JMPT, NOT + JMPT -> JMPF (truthiness-identical)
+            if i + 1 < n and op == OP_NOT:
+                nxt = code[i + 1][0]
+                if nxt == OP_JMPF:
+                    out.append((OP_JMPT, code[i + 1][1]))
+                    i += 2; changed = True; continue
+                if nxt == OP_JMPT:
+                    out.append((OP_JMPF, code[i + 1][1]))
+                    i += 2; changed = True; continue
+            # Constant boolean branch folding (e.g. `while (true)` -> bare loop)
+            if i + 1 < n and op in (OP_TRUE, OP_FALSE):
+                nxt = code[i + 1][0]
+                if (op == OP_TRUE and nxt == OP_JMPF) or (op == OP_FALSE and nxt == OP_JMPT):
+                    i += 2; changed = True; continue
+                if (op == OP_FALSE and nxt == OP_JMPF) or (op == OP_TRUE and nxt == OP_JMPT):
+                    out.append((OP_JMP, code[i + 1][1]))
+                    i += 2; changed = True; continue
+            # Redundant double-negation of boolean before conditional jump
+            if (i + 2 < n and op == OP_NOT and code[i + 1][0] == OP_NOT
+                    and code[i + 2][0] in (OP_JMPF, OP_JMPT)):
+                out.append(code[i + 2])
+                i += 3; changed = True; continue
             # JMP to the label immediately ahead (only labels between them)
             if op == OP_JMP:
                 tgt = code[i][1]

@@ -451,8 +451,30 @@ double  cryo_unwrap_f(double* p)  { if (!p) _cryo_unwrap_null(); return *p; }
 bool    cryo_unwrap_b(bool* p)    { if (!p) _cryo_unwrap_null(); return *p; }
 char*   cryo_unwrap_s(char* p)    { if (!p) _cryo_unwrap_null(); return p; }
 
-int64_t cryo_str_len(const char* s) {
+static inline int64_t _cryo_utf8_step(const char* s, int64_t len, int64_t pos) {
+    unsigned char c = (unsigned char)s[pos];
+    if (c < 0x80) return 1;
+    int64_t n = 1;
+    if      ((c & 0xE0) == 0xC0) n = 2;
+    else if ((c & 0xF0) == 0xE0) n = 3;
+    else if ((c & 0xF8) == 0xF0) n = 4;
+    if (pos + n > len) n = 1;
+    return n;
+}
+
+static int64_t _cryo_utf8_len(const char* s, int64_t len) {
+    int64_t n = 0;
+    for (int64_t i = 0; i < len; ) { i += _cryo_utf8_step(s, len, i); n++; }
+    return n;
+}
+
+int64_t cryo_str_byte_len(const char* s) {
     return s ? (int64_t)strlen(s) : 0;
+}
+
+int64_t cryo_str_len(const char* s) {
+    if (!s) return 0;
+    return _cryo_utf8_len(s, (int64_t)strlen(s));
 }
 
 bool cryo_str_eq(const char* a, const char* b) {
@@ -460,16 +482,30 @@ bool cryo_str_eq(const char* a, const char* b) {
     return strcmp(a, b) == 0;
 }
 
-char* cryo_str_slice(const char* s, int64_t start, int64_t end) {
+char* cryo_str_substr(const char* s, int64_t start, int64_t n) {
+    if (!s) s = "";
     int64_t slen = (int64_t)strlen(s);
     if (start < 0) start = 0;
-    if (end > slen) end = slen;
-    int64_t out_len = end - start;
-    if (out_len < 0) out_len = 0;
-    char* out = malloc(out_len + 1);
-    strncpy(out, s + start, out_len);
+    if (n == 0) { char* out = malloc(1); out[0] = '\0'; return out; }
+    int64_t bs = slen, be = slen, ci = 0, taken = 0;
+    bool started = false;
+    for (int64_t bp = 0; bp < slen; ) {
+        if (!started && ci == start) { bs = bp; started = true; if (n < 0) { be = slen; break; } }
+        if (started && n > 0) { if (taken == n) { be = bp; break; } taken++; }
+        bp += _cryo_utf8_step(s, slen, bp);
+        ci++;
+    }
+    int64_t out_len = (started && be > bs) ? (be - bs) : 0;
+    char* out = malloc((size_t)out_len + 1);
+    if (out_len > 0) memcpy(out, s + bs, (size_t)out_len);
     out[out_len] = '\0';
     return out;
+}
+
+char* cryo_str_slice(const char* s, int64_t start, int64_t end) {
+    if (start < 0) start = 0;
+    if (end <= start) return cryo_str_substr(s, 0, 0);
+    return cryo_str_substr(s, start, end - start);
 }
 
 /* `s[i]` — a ONE-CHARACTER STRING, and out of range ABORTS.
@@ -486,16 +522,25 @@ char* cryo_str_slice(const char* s, int64_t start, int64_t end) {
  * matching go's cryoStrIndex rather than cryo_array_get's richer array text,
  * because agreeing with the other engines matters more here than detail. */
 char* cryo_str_index(const char* s, int64_t i) {
-    int64_t n = (int64_t)strlen(s ? s : "");
-    if (i < 0 || i >= n) {
-        fprintf(stderr,
-                "[Cryo Security] IndexError: string index out of bounds\n");
-        exit(1);
+    if (!s) s = "";
+    int64_t slen = (int64_t)strlen(s);
+    if (i >= 0) {
+        int64_t ci = 0;
+        for (int64_t bp = 0; bp < slen; ) {
+            int64_t step = _cryo_utf8_step(s, slen, bp);
+            if (ci == i) {
+                char* out = malloc((size_t)step + 1);
+                memcpy(out, s + bp, (size_t)step);
+                out[step] = '\0';
+                return out;
+            }
+            bp += step;
+            ci++;
+        }
     }
-    char* out = malloc(2);
-    out[0] = s[i];
-    out[1] = '\0';
-    return out;
+    fprintf(stderr,
+            "[Cryo Security] IndexError: string index out of bounds\n");
+    exit(1);
 }
 
 static uint32_t _cryo_cp_case(uint32_t cp, int up) {
@@ -590,7 +635,7 @@ bool cryo_str_contains(const char* s, const char* sub) {
 int64_t cryo_str_find(const char* s, const char* sub) {
     if (!s || !sub) return -1;
     const char* at = strstr(s, sub);
-    return at ? (int64_t)(at - s) : -1;
+    return at ? _cryo_utf8_len(s, (int64_t)(at - s)) : -1;
 }
 
 bool cryo_str_starts_with(const char* s, const char* p) {
@@ -622,18 +667,24 @@ static char* cryo_str_pad(const char* s, int64_t width, const char* pad, bool at
     if (!s) s = "";
     if (!pad) pad = "";
     size_t sl = strlen(s), pl = strlen(pad);
-    if ((int64_t)sl >= width || pl == 0) return strdup(s);
-    size_t need = (size_t)width - sl;
-    char* out = malloc(need + sl + 1);
+    int64_t sc = _cryo_utf8_len(s, (int64_t)sl);
+    int64_t pc = _cryo_utf8_len(pad, (int64_t)pl);
+    if (sc >= width || pc == 0) return strdup(s);
+    int64_t need = width - sc;
+    int64_t full = need / pc;
+    int64_t rem = need % pc;
+    char* rem_s = rem > 0 ? cryo_str_substr(pad, 0, rem) : NULL;
+    size_t rl = rem_s ? strlen(rem_s) : 0;
+    size_t fill_b = (size_t)full * pl + rl;
+    char* out = malloc(fill_b + sl + 1);
     if (!out) { fprintf(stderr, "[Cryo] malloc failed\n"); exit(1); }
-    if (at_start) {
-        for (size_t i = 0; i < need; i++) out[i] = pad[i % pl];
-        memcpy(out + need, s, sl);
-    } else {
-        memcpy(out, s, sl);
-        for (size_t i = 0; i < need; i++) out[sl + i] = pad[i % pl];
-    }
-    out[need + sl] = '\0';
+    size_t pos = 0;
+    if (!at_start) { memcpy(out + pos, s, sl); pos += sl; }
+    for (int64_t i = 0; i < full; i++) { memcpy(out + pos, pad, pl); pos += pl; }
+    if (rl > 0) { memcpy(out + pos, rem_s, rl); pos += rl; }
+    if (at_start) { memcpy(out + pos, s, sl); pos += sl; }
+    out[pos] = '\0';
+    free(rem_s);
     return out;
 }
 char* cryo_str_pad_start(const char* s, int64_t w, const char* p) { return cryo_str_pad(s, w, p, true); }

@@ -109,7 +109,7 @@ class _Types:
             t = self.infer(node.then_value)
             return t if t not in ('unknown', 'null') else self.infer(node.else_value)
         if isinstance(node, CallExpr):
-            b = {'len': 'int', 'to_int': 'int', 'to_string': 'string',
+            b = {'len': 'int', 'byte_len': 'int', 'to_int': 'int', 'to_string': 'string',
                  'to_number': 'number', 'sqrt': 'number', 'pow': 'number',
                  'abs': 'number', 'floor': 'number', 'ceil': 'number',
                  'round': 'number', 'min': 'number', 'max': 'number',
@@ -379,7 +379,8 @@ class CodeGenNode:
         if 'len' in self._helpers:
             H += ["function cryoLen(x) {",
                   "  if (x == null) return 0;",
-                  "  if (Array.isArray(x) || typeof x === 'string') return x.length;",
+                  "  if (Array.isArray(x)) return x.length;",
+                  "  if (typeof x === 'string') return !/[\\uD800-\\uDFFF]/.test(x) ? x.length : Array.from(x).length;",
                   "  return Object.keys(x).length;",
                   "}", ""]
         if 'div' in self._helpers:
@@ -437,9 +438,14 @@ class CodeGenNode:
                   "}", ""]
         if 'strindex' in self._helpers:
             H += ["function cryoStrIndex(s, i) {",
-                  "  if (i < 0 || i >= s.length)",
-                  "    throw '[Cryo Security] IndexError: string index out of bounds';",
-                  "  return s[i];",
+                  "  if (i < 0) throw '[Cryo Security] IndexError: string index out of bounds';",
+                  "  if (!/[\\uD800-\\uDFFF]/.test(s)) {",
+                  "    if (i >= s.length) throw '[Cryo Security] IndexError: string index out of bounds';",
+                  "    return s[i];",
+                  "  }",
+                  "  const cs = Array.from(s);",
+                  "  if (i >= cs.length) throw '[Cryo Security] IndexError: string index out of bounds';",
+                  "  return cs[i];",
                   "}", ""]
         if 'setindex' in self._helpers:
             # The VM's SET message carries no (len=…); the C VM mirrors that
@@ -453,10 +459,48 @@ class CodeGenNode:
             H += ["function cryoSubstr(s, i, n) {",
                   "  s = String(s);",
                   "  if (i < 0) i = 0;",
-                  "  if (i > s.length) i = s.length;",
-                  "  let end = i + n;",
-                  "  if (n < 0 || end > s.length) end = s.length;",
-                  "  return s.slice(i, end);",
+                  "  if (n === 0) return '';",
+                  "  if (!/[\\uD800-\\uDFFF]/.test(s)) {",
+                  "    if (i > s.length) i = s.length;",
+                  "    let end = n < 0 ? s.length : Math.min(s.length, i + n);",
+                  "    return s.slice(i, end);",
+                  "  }",
+                  "  const cs = Array.from(s);",
+                  "  if (i > cs.length) i = cs.length;",
+                  "  const end = n < 0 ? cs.length : Math.min(cs.length, i + n);",
+                  "  return cs.slice(i, end).join('');",
+                  "}", ""]
+        if 'strfind' in self._helpers:
+            H += ["function cryoStrFind(s, sub) {",
+                  "  s = String(s); sub = String(sub);",
+                  "  const idx = s.indexOf(sub);",
+                  "  if (idx < 0) return -1;",
+                  "  return !/[\\uD800-\\uDFFF]/.test(s) ? idx : Array.from(s.slice(0, idx)).length;",
+                  "}", ""]
+        if 'pad' in self._helpers:
+            H += ["function cryoPad(s, w, pad, atStart) {",
+                  "  s = String(s); pad = String(pad);",
+                  "  const cs = !/[\\uD800-\\uDFFF]/.test(s) ? s.length : Array.from(s).length;",
+                  "  const cp = !/[\\uD800-\\uDFFF]/.test(pad) ? null : Array.from(pad);",
+                  "  const pl = cp ? cp.length : pad.length;",
+                  "  if (cs >= w || pl === 0) return s;",
+                  "  const need = w - cs;",
+                  "  const full = Math.floor(need / pl), rem = need % pl;",
+                  "  const filler = pad.repeat(full) + (rem > 0 ? (cp ? cp.slice(0, rem).join('') : pad.slice(0, rem)) : '');",
+                  "  return atStart ? filler + s : s + filler;",
+                  "}", ""]
+        if 'slice' in self._helpers:
+            H += ["function cryoSlice(a, s, e) {",
+                  "  if (typeof a === 'string') {",
+                  "    if (s < 0) s = 0;",
+                  "    if (e <= s) return '';",
+                  "    if (!/[\\uD800-\\uDFFF]/.test(a)) { if (e > a.length) e = a.length; return s >= e ? '' : a.slice(s, e); }",
+                  "    const cs = Array.from(a);",
+                  "    if (e > cs.length) e = cs.length;",
+                  "    return s >= e ? '' : cs.slice(s, e).join('');",
+                  "  }",
+                  "  const n = a.length; if (s < 0) s = 0; if (e > n) e = n; if (s > e) s = e;",
+                  "  return a.slice(s, e);",
                   "}", ""]
         if 'urlcodec' in self._helpers:
             # url_decode/url_encode work on UTF-8 BYTES on the VMs (natives
@@ -496,7 +540,7 @@ class CodeGenNode:
                   "  s = String(s); old = String(old); rep = String(rep);",
                   "  if (old === '') {",
                   "    let out = '';",
-                  "    for (let i = 0; i < s.length; i++) out += rep + s[i];",
+                  "    for (const ch of s) out += rep + ch;",
                   "    return out + rep;",
                   "  }",
                   "  return s.split(old).join(rep);",
@@ -994,6 +1038,8 @@ class CodeGenNode:
         if c == 'len':
             self._helpers.add('len')
             return f"cryoLen({A(0)})"
+        if c == 'byte_len':
+            return f"Buffer.byteLength(String({A(0)}), 'utf8')"
         if c == 'to_string':
             self._helpers.add('str')
             return f"cryoStr({A(0)})"
@@ -1026,7 +1072,8 @@ class CodeGenNode:
         if c == 'contains':
             return f"String({A(0)}).includes({A(1)})"
         if c == 'find':
-            return f"String({A(0)}).indexOf({A(1)})"
+            self._helpers.add('strfind')
+            return f"cryoStrFind({A(0)}, {A(1)})"
         if c == 'now_ms':
             return "Date.now()"
         if c == 'monotonic_ms':
@@ -1044,7 +1091,7 @@ class CodeGenNode:
             self._helpers.add('substr')
             return f"cryoSubstr({A(0)}, {A(1)}, {A(2)})"
         if c == 'split':
-            return f"String({A(0)}).split({A(1)})"
+            return f"((s,sep)=>sep===''?Array.from(s):s.split(sep))(String({A(0)}), String({A(1)}))"
         if c == 'join':
             return f"({A(0)}).join({A(1)})"
         if c == 'starts_with':
@@ -1070,15 +1117,16 @@ class CodeGenNode:
         if c == 'reverse':
             return f"[...{A(0)}].reverse()"
         if c == 'slice':
-            # clamp bounds to [0, len] like the VM (JS slice treats negatives as from-end)
-            return (f"((a,s,e)=>{{const n=a.length;if(s<0)s=0;if(e>n)e=n;"
-                    f"if(s>e)s=e;return a.slice(s,e);}})({A(0)}, {A(1)}, {A(2)})")
+            self._helpers.add('slice')
+            return f"cryoSlice({A(0)}, {A(1)}, {A(2)})"
         if c == 'index_of':
             return f"({A(0)}).indexOf({A(1)})"
         if c == 'pad_start':
-            return f"String({A(0)}).padStart({A(1)}, {A(2)})"
+            self._helpers.add('pad')
+            return f"cryoPad({A(0)}, {A(1)}, {A(2)}, true)"
         if c == 'pad_end':
-            return f"String({A(0)}).padEnd({A(1)}, {A(2)})"
+            self._helpers.add('pad')
+            return f"cryoPad({A(0)}, {A(1)}, {A(2)}, false)"
         if c == 'concat':
             return f"[...{A(0)}, ...{A(1)}]"
         if c in ('url_decode', 'url_encode') and len(a) == 1:

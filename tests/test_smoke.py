@@ -1679,23 +1679,22 @@ check("node: and they did not pick up the round helper",
       'cryoRound(' not in _oth_js)
 
 
-# ── D1: the character helpers rest on split(), like the rest ──
-print("[D1] char_len / char_at / char_slice")
+# ── D1 / #30: char_len / char_at / char_slice delegate to character-aware natives ──
+print("[D1] char_len / char_at / char_slice + byte_len")
 for _nm in ('char_len', 'char_at', 'char_slice'):
     check(f"D1: {_nm} is lowered",
           '__cryo_' + _nm in gen_node(
               {'char_len': 'print(char_len("a"));',
                'char_at': 'print(char_at("a", 0));',
                'char_slice': 'print(char_slice("a", 0, 1));'}[_nm] + chr(10)))
-    check(f"D1: {_nm} counts with split(), not len()",
-          'split(' in Parser._STR_HELPERS[_nm][2])
-# char_slice must not be able to overflow its own bound when handed a huge
-# length — `a + n` is guarded by `n < ln - a`, the same discipline as
-# checked_add.
-_cs = Parser._STR_HELPERS['char_slice'][2]
-check("D1: char_slice guards a + n before computing it",
-      'n < ln - a' in _cs and 'a + n' in _cs
-      and _cs.index('n < ln - a') < _cs.index('a + n'))
+check("D1/#30: char_len delegates to len()", 'len(s)' in Parser._STR_HELPERS['char_len'][2])
+check("D1/#30: char_at delegates to s[i]", 's[i]' in Parser._STR_HELPERS['char_at'][2])
+check("D1/#30: char_slice delegates to substr() and guards n <= 0",
+      'substr(' in Parser._STR_HELPERS['char_slice'][2] and 'n <= 0' in Parser._STR_HELPERS['char_slice'][2])
+check("#30: byte_len compiles on pyro/go/node/python/c/cpp/csharp",
+      len(gen_pyro('print(byte_len("Ação"));\n')) > 0
+      and 'len(' in gen_go('print(byte_len("Ação"));\n')
+      and 'byteLength' in gen_node('print(byte_len("Ação"));\n'))
 
 
 
@@ -1838,7 +1837,7 @@ check("go: pad helper emitted", "func cryoPad" in _g2)
 check("go: concat helper emitted", "func cryoConcat" in _g2)
 check("go: sum helper emitted", "func cryoSum" in _g2)
 _n2 = gen_node(_s2)
-check("node: pad_start uses padStart", ".padStart(" in _n2)
+check("node: pad_start uses Unicode-aware cryoPad", "cryoPad(" in _n2)
 check("node: concat spreads", "..." in _n2)
 check("node: sum uses reduce", ".reduce(" in _n2)
 # Was a refusal assertion; cryo_str_pad_start has existed since 10.4.

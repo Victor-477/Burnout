@@ -244,19 +244,20 @@ def _cryo_print(v=None, has_arg=True):
 
 
 def _cryo_len(x):
-    if isinstance(x, str):
-        return len(x.encode('utf-8'))
     return len(x)
+
+
+def _cryo_byte_len(s):
+    return len(str(s).encode('utf-8'))
 
 
 def _cryo_index_get(obj, idx, safe=True):
     if isinstance(obj, dict):
         return obj.get(idx, None)
     if isinstance(obj, str):
-        bs = obj.encode('utf-8')
-        if safe and (idx < 0 or idx >= len(bs)):
-            _cryo_fatal(f"[Cryo Security] IndexError: string index {idx} out of bounds")
-        return bytes([bs[idx]]).decode('utf-8', errors='surrogateescape')
+        if safe and (idx < 0 or idx >= len(obj)):
+            _cryo_fatal("[Cryo Security] IndexError: string index out of bounds")
+        return obj[idx]
     if isinstance(obj, list):
         if safe and (idx < 0 or idx >= len(obj)):
             _cryo_fatal(f"[Cryo Security] IndexError: index {idx} out of bounds (len={len(obj)})")
@@ -332,12 +333,13 @@ def _cryo_to_number(v):
 
 
 def _cryo_substr(s, start, n):
-    bs = s.encode('utf-8')
     if start < 0:
         start = 0
-    if n <= 0 or start >= len(bs):
+    if start >= len(s) or n == 0:
         return ""
-    return bs[start:start + n].decode('utf-8', errors='replace')
+    if n < 0:
+        return s[start:]
+    return s[start:start + n]
 
 
 def _cryo_split(s, sep):
@@ -349,9 +351,7 @@ def _cryo_split(s, sep):
 def _cryo_find(s, sub):
     if sub == "":
         return 0
-    bs = s.encode('utf-8')
-    bsub = sub.encode('utf-8')
-    return bs.find(bsub)
+    return s.find(sub)
 
 
 def _cryo_replace(s, old, new):
@@ -362,27 +362,27 @@ def _cryo_replace(s, old, new):
 
 def _cryo_pad_start(s, width, fill):
     if not fill:
-        fill = " "
-    cur = len(s.encode('utf-8'))
+        return s
+    cur = len(s)
     if cur >= width:
         return s
     need = width - cur
-    fl = len(fill.encode('utf-8')) or 1
+    fl = len(fill)
     rep = (need // fl) + 1
-    pad = (fill * rep).encode('utf-8')[:need].decode('utf-8', errors='ignore')
+    pad = (fill * rep)[:need]
     return pad + s
 
 
 def _cryo_pad_end(s, width, fill):
     if not fill:
-        fill = " "
-    cur = len(s.encode('utf-8'))
+        return s
+    cur = len(s)
     if cur >= width:
         return s
     need = width - cur
-    fl = len(fill.encode('utf-8')) or 1
+    fl = len(fill)
     rep = (need // fl) + 1
-    pad = (fill * rep).encode('utf-8')[:need].decode('utf-8', errors='ignore')
+    pad = (fill * rep)[:need]
     return s + pad
 
 
@@ -391,14 +391,10 @@ def _cryo_sort(arr):
 
 
 def _cryo_slice(x, a, b):
-    if isinstance(x, str):
-        bs = x.encode('utf-8')
-        if a < 0: a = 0
-        if b < a: b = a
-        if b > len(bs): b = len(bs)
-        return bs[a:b].decode('utf-8', errors='replace')
     if a < 0: a = 0
     if b < a: b = a
+    if isinstance(x, str):
+        return x[a:b]
     return list(x[a:b])
 
 
@@ -1413,6 +1409,7 @@ class CodeGenPython:
         if name == 'throw':
             return f"(lambda _v: (_ for _ in ()).throw(_CryoThrow(_v)))({A(0)})"
         if name == 'len': return f"_cryo_len({A(0)})"
+        if name == 'byte_len': return f"_cryo_byte_len({A(0)})"
         if name == 'to_string': return f"_cryo_str({A(0)})"
         if name == 'to_int': return f"_cryo_to_int({A(0)})"
         if name == 'to_number': return f"_cryo_to_number({A(0)})"

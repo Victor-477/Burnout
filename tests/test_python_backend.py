@@ -85,13 +85,14 @@ with tempfile.TemporaryDirectory() as tmp:
          'int total = reduce(evens, (int a, int b) => a + b, 0);\n'
          'print(total);\n',
          "[20, 40]\n60", ('pyro', 'node', 'python')),
-        ("strings, UTF-8 byte len, char_len, replace empty, pad, split, url_encode",
+        ("strings, Unicode char len, byte_len, replace empty, pad, split, url_encode",
          'print(len("Ação"));\n'
+         'print(byte_len("Ação"));\n'
          'print(char_len("Ação"));\n'
          'print(replace("abc", "", "-"));\n'
          'print(url_encode("a b/ç"));\n'
          'print(url_decode("a+b%20%C3%A7"));\n',
-         "6\n4\n-a-b-c-\na%20b%2F%C3%A7\na b ç", ('pyro', 'python')),
+         "4\n6\n4\n-a-b-c-\na%20b%2F%C3%A7\na b ç", ('pyro', 'node', 'go', 'python')),
         ("try/catch/finally, throw, lazy assert",
          'try { assert(false, "bad"); } catch (string e) { print(e); } finally { print("fin"); }\n'
          'try { int? x = null; print(x!); } catch (string e) { print("unwrapped"); }\n',

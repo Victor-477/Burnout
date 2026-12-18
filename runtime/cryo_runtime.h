@@ -135,6 +135,8 @@ static inline double   cryo_of_u64_f(uint64_t u) { double d; memcpy(&d,&u,8); re
 static inline char*    cryo_of_u64_s(uint64_t u) { return (char*)(uintptr_t)u; }
 static inline bool     cryo_of_u64_b(uint64_t u) { return u != 0; }
 int64_t cryo_str_len(const char* s);
+int64_t cryo_str_byte_len(const char* s);
+char*   cryo_str_substr(const char* s, int64_t start, int64_t n);
 bool    cryo_str_eq(const char* a, const char* b);
 char*   cryo_str_slice(const char* s, int64_t start, int64_t end);
 /* `s[i]`: a one-character string. Aborts out of range — slice clamps, which

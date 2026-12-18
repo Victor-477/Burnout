@@ -266,7 +266,7 @@ class TypeEnv:
                        'pyro_exec': 'string', 'pyro_env': 'string',
                        'pyro_args': 'string[]', 'pyro_time': 'int',
                        'pyro_read': 'string', 'pyro_write_file': 'bool',
-                       'append_file': 'bool', 'sha256': 'string', 'hmac_sha256': 'string', 'random_token': 'string', 'typeof': 'string',
+                       'append_file': 'bool', 'sha256': 'string', 'hmac_sha256': 'string', 'random_token': 'string', 'typeof': 'string', 'byte_len': 'int',
                        'pyro_open': 'bool',
                        'sign': 'int', 'gcd': 'int', 'hypot': 'number',
                        'upper': 'string', 'lower': 'string', 'trim': 'string',
@@ -633,11 +633,21 @@ class CodeGenGo:
                   "\ta[i] = v", "}",
                   "",
                   "func cryoStrIndex(s string, i int64) string {",
-                  "\tif i < 0 || i >= int64(len(s)) {",
-                  '\t\tpanic("[Cryo Security] IndexError: string index out of bounds")',
+                  "\tif i < 0 { panic(\"[Cryo Security] IndexError: string index out of bounds\") }",
+                  "\tif i < int64(len(s)) {",
+                  "\t\tascii := true",
+                  "\t\tfor j := int64(0); j <= i; j++ { if s[j] >= utf8.RuneSelf { ascii = false; break } }",
+                  "\t\tif ascii { return s[i : i+1] }",
                   "\t}",
-                  "\treturn string(s[i])", "}", ""]
-            self._imports.add('fmt')
+                  "\tvar pos int64",
+                  "\tfor bp := 0; bp < len(s); {",
+                  "\t\t_, sz := utf8.DecodeRuneInString(s[bp:])",
+                  "\t\tif pos == i { return s[bp : bp+sz] }",
+                  "\t\tbp += sz; pos++",
+                  "\t}",
+                  '\tpanic("[Cryo Security] IndexError: string index out of bounds")',
+                  "}", ""]
+            self._imports.update(('fmt', 'unicode/utf8'))
         if 'jsonval' in self._helpers:
             self._imports.update(('encoding/json', 'fmt', 'reflect', 'strconv', 'strings'))
             H += [
@@ -857,25 +867,60 @@ class CodeGenGo:
                   "\tcopy(b, a[start:end])",
                   "\treturn b", "}", ""]
         if 'strslice' in self._helpers:
-            H += ["// cryoStrSlice: substring [start, end) with safe bounds.",
-                  "// Byte-indexed, matching the VM's slice() on strings.",
+            self._imports.add('unicode/utf8')
+            H += ["// cryoStrSlice: Unicode character substring [start, end) with safe bounds (#30).",
                   "func cryoStrSlice(s string, start, end int64) string {",
-                  "\tn := int64(len(s))",
                   "\tif start < 0 { start = 0 }",
-                  "\tif end > n { end = n }",
-                  "\tif start > end { start = end }",
-                  "\treturn s[start:end]", "}", ""]
+                  "\tif end <= start { return \"\" }",
+                  "\tascii := true",
+                  "\tfor k := 0; k < len(s); k++ { if s[k] >= utf8.RuneSelf { ascii = false; break } }",
+                  "\tif ascii {",
+                  "\t\tn := int64(len(s))",
+                  "\t\tif end > n { end = n }",
+                  "\t\tif start >= end { return \"\" }",
+                  "\t\treturn s[start:end]",
+                  "\t}",
+                  "\tbs, be := len(s), len(s)",
+                  "\tvar ci int64",
+                  "\tfor bp := 0; bp < len(s); {",
+                  "\t\tif ci == start { bs = bp }",
+                  "\t\tif ci == end { be = bp; break }",
+                  "\t\t_, sz := utf8.DecodeRuneInString(s[bp:])",
+                  "\t\tbp += sz; ci++",
+                  "\t}",
+                  "\tif bs >= len(s) || bs >= be { return \"\" }",
+                  "\treturn s[bs:be]", "}", ""]
         if 'pad' in self._helpers:
-            self._imports.add('strings')
-            H += ["// cryoPad: pad_start/pad_end (JS padStart/padEnd semantics).",
+            self._imports.update(('strings', 'unicode/utf8'))
+            H += ["// cryoPad: pad_start/pad_end with Unicode character counting (#30).",
                   "func cryoPad(s string, width int, pad string, atStart bool) string {",
-                  "\tif len(s) >= width || pad == \"\" { return s }",
-                  "\tneed := width - len(s)",
+                  "\tcur := utf8.RuneCountInString(s)",
+                  "\tpadLen := utf8.RuneCountInString(pad)",
+                  "\tif cur >= width || padLen == 0 { return s }",
+                  "\tneed := width - cur",
                   "\tvar b strings.Builder",
-                  "\tfor b.Len() < need { b.WriteString(pad) }",
-                  "\tfiller := b.String()[:need]",
+                  "\twritten := 0",
+                  "\tfor written+padLen <= need { b.WriteString(pad); written += padLen }",
+                  "\tif written < need {",
+                  "\t\trem := need - written",
+                  "\t\tbp := 0",
+                  "\t\tfor k := 0; k < rem && bp < len(pad); k++ { _, sz := utf8.DecodeRuneInString(pad[bp:]); bp += sz }",
+                  "\t\tb.WriteString(pad[:bp])",
+                  "\t}",
+                  "\tfiller := b.String()",
                   "\tif atStart { return filler + s }",
                   "\treturn s + filler", "}", ""]
+        if 'strfind' in self._helpers:
+            self._imports.update(('strings', 'unicode/utf8'))
+            H += ["func cryoStrFind(s, sub string) int64 {",
+                  "\tidx := strings.Index(s, sub)",
+                  "\tif idx < 0 { return -1 }",
+                  "\treturn int64(utf8.RuneCountInString(s[:idx]))", "}", ""]
+        if 'anylen' in self._helpers:
+            self._imports.update(('reflect', 'unicode/utf8'))
+            H += ["func cryoAnyLen(x any) int64 {",
+                  "\tif s, ok := x.(string); ok { return int64(utf8.RuneCountInString(s)) }",
+                  "\treturn int64(reflect.ValueOf(x).Len())", "}", ""]
         if 'concat' in self._helpers:
             H += ["func cryoConcat[T any](a, b []T) []T {",
                   "\tc := make([]T, 0, len(a)+len(b))",
@@ -1031,13 +1076,44 @@ class CodeGenGo:
                   "\t}",
                   "\treturn f", "}", ""]
         if 'substr' in self._helpers:
-            H += ["// cryoSubstr: string slicing with safe limits.",
+            self._imports.add('unicode/utf8')
+            H += ["// cryoSubstr: Unicode character slicing with safe limits (#30).",
                   "func cryoSubstr(s string, i, n int64) string {",
-                  "\tif i < 0 {", "\t\ti = 0", "\t}",
-                  "\tif i > int64(len(s)) {", "\t\ti = int64(len(s))", "\t}",
-                  "\tend := i + n",
-                  "\tif n < 0 || end > int64(len(s)) {", "\t\tend = int64(len(s))", "\t}",
-                  "\treturn s[i:end]", "}", ""]
+                  "\tif i < 0 { i = 0 }",
+                  "\tif n == 0 { return \"\" }",
+                  "\tascii := true",
+                  "\tfor k := 0; k < len(s); k++ { if s[k] >= utf8.RuneSelf { ascii = false; break } }",
+                  "\tif ascii {",
+                  "\t\tln := int64(len(s))",
+                  "\t\tif i > ln { i = ln }",
+                  "\t\tif n < 0 { return s[i:] }",
+                  "\t\tend := ln",
+                  "\t\tif n < ln-i { end = i + n }",
+                  "\t\treturn s[i:end]",
+                  "\t}",
+                  "\tif n < 0 {",
+                  "\t\tvar ci int64",
+                  "\t\tfor bp := 0; bp < len(s); {",
+                  "\t\t\tif ci == i { return s[bp:] }",
+                  "\t\t\t_, sz := utf8.DecodeRuneInString(s[bp:])",
+                  "\t\t\tbp += sz; ci++",
+                  "\t\t}",
+                  "\t\treturn \"\"",
+                  "\t}",
+                  "\tbs, be := len(s), len(s)",
+                  "\tvar ci, taken int64",
+                  "\tstarted := false",
+                  "\tfor bp := 0; bp < len(s); {",
+                  "\t\tif !started && ci == i { bs = bp; started = true }",
+                  "\t\tif started {",
+                  "\t\t\tif taken == n { be = bp; break }",
+                  "\t\t\ttaken++",
+                  "\t\t}",
+                  "\t\t_, sz := utf8.DecodeRuneInString(s[bp:])",
+                  "\t\tbp += sz; ci++",
+                  "\t}",
+                  "\tif !started || bs >= be { return \"\" }",
+                  "\treturn s[bs:be]", "}", ""]
         if 'input' in self._helpers:
             self._imports.update(('bufio', 'os', 'fmt', 'strings'))
             H += ["var cryoStdin = bufio.NewReader(os.Stdin)",
@@ -2919,6 +2995,15 @@ class CodeGenGo:
                 return f"cryoParseNum({self._expr(a[0])})"
             return f"float64({self._expr(a[0])})"
         if c == 'len':
+            lt = self.te.infer(a[0])
+            if lt == 'string':
+                self._imports.add('unicode/utf8')
+                return f"int64(utf8.RuneCountInString({self._expr(a[0])}))"
+            if lt == 'any':
+                self._helpers.add('anylen')
+                return f"cryoAnyLen({self._expr(a[0])})"
+            return f"int64(len({self._expr(a[0])}))"
+        if c == 'byte_len' and len(a) == 1:
             return f"int64(len({self._expr(a[0])}))"
         if c == 'input':
             self._helpers.add('input')
@@ -2990,8 +3075,8 @@ class CodeGenGo:
             self._imports.add('strings')
             return f"strings.Contains({self._expr(a[0])}, {self._expr(a[1])})"
         if c == 'find' and len(a) == 2 and self.te.infer(a[0]) == 'string':
-            self._imports.add('strings')
-            return f"int64(strings.Index({self._expr(a[0])}, {self._expr(a[1])}))"
+            self._helpers.add('strfind')
+            return f"cryoStrFind({self._expr(a[0])}, {self._expr(a[1])})"
         if c == 'replace' and len(a) == 3:
             self._imports.add('strings')
             return (f"strings.ReplaceAll({self._expr(a[0])}, "

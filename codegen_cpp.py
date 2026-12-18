@@ -301,7 +301,7 @@ class TypeEnv:
             if c in ('to_string', 'input', 'upper', 'lower', 'trim', 'substr',
                      'repeat', 'pad_start', 'pad_end', 'replace', 'join'):
                 return 'string'
-            if c in ('to_int', 'len', 'sign', 'gcd', 'find', 'count',
+            if c in ('to_int', 'len', 'byte_len', 'sign', 'gcd', 'find', 'count',
                      'index_of'):
                 return 'int'
             if c in ('has', 'starts_with', 'ends_with', 'contains'):
@@ -1350,6 +1350,8 @@ class CodeGenCpp:
             return E(0) if t == 'number' else f"((double)({E(0)}))"
         if c == 'len' and len(a) == 1:
             return f"cryo::len({E(0)})"
+        if c == 'byte_len' and len(a) == 1:
+            return f"cryo::byte_len({E(0)})"
 
         # ── math ──
         if c == 'abs' and len(a) == 1:

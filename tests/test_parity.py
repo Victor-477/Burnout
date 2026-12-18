@@ -1469,20 +1469,25 @@ agree("chars() agrees with it",
 # a string counts CHARACTERS on node (11) and BYTES on the other four (14).
 # Both are asserted, so ISSUES/30 cannot be settled by changing one of them
 # without this failing.
-agree("len() counts BYTES on pyro and go — ISSUES/30",
-      u'print(len("Ação Ônibus"));\n',
-      backends=('pyro', 'go'), expect="14")
-
-# NOT agree(): it needs two backends to compare and SILENTLY SKIPS with
-# fewer, so this read as a passing assertion about node while running
-# nothing at all. One backend means asserting its output directly.
-_n30 = tempfile.mkdtemp(prefix='cryo_par_')
-_n30_out = run_backend(_n30, u'print(len("Ação Ônibus"));\n', 'node')
-if _n30_out is None:
-    print("  skip len() on node (node not available)")
-else:
-    check("…and CHARACTERS on node, which is the divergence",
-          _n30_out == "11", repr(_n30_out))
+agree("ISSUES/30: len/byte_len/substr/pad/index/slice/find count Unicode characters everywhere",
+      u'string s = "Ação Ônibus";\n'
+      u'print(len(s));\n'
+      u'print(byte_len(s));\n'
+      u'print(substr("Ação", 0, 2));\n'
+      u'print("Ação"[1]);\n'
+      u'print("Ação"[0..2]);\n'
+      u'print("[" + pad_start("Ação", 6, ".") + "]");\n'
+      u'print("[" + pad_end("Ação", 6, ".") + "]");\n'
+      u'print(find("Ação:1", ":"));\n'
+      u'string e = "😀a😀";\n'
+      u'print(len(e));\n'
+      u'print(byte_len(e));\n'
+      u'print(e[0]);\n'
+      u'print(e[1]);\n'
+      u'print(substr(e, 0, 2));\n'
+      u'print(find(e, "a"));\n',
+      backends=('pyro', 'node', 'go', 'python'),
+      expect=u"11\n14\nAç\nç\nAç\n[..Ação]\n[Ação..]\n4\n3\n9\n😀\na\n😀a\n1")
 
 # The classifiers stay byte-wise, and that is safe: every byte of a
 # multi-byte character is >= 0x80, so it can never match an ASCII set and
@@ -1510,9 +1515,9 @@ agree("the character walks reach cpp too",
 # can cut a character in half.
 print("\n── D1: char_len / char_at / char_slice ──")
 
-agree("char_len counts characters where len counts bytes",
-      u'print(char_len("Ação Ônibus")); print(len("Ação Ônibus"));\nprint(char_len("")); print(char_len("abc"));\n',
-      backends=('pyro', 'go'), expect="11\n14\n0\n3")
+agree("char_len and len both count characters while byte_len counts UTF-8 bytes (#30)",
+      u'print(char_len("Ação Ônibus")); print(len("Ação Ônibus")); print(byte_len("Ação Ônibus"));\nprint(char_len("")); print(char_len("abc"));\n',
+      backends=('pyro', 'node', 'go', 'python'), expect="11\n11\n14\n0\n3")
 
 agree("char_len agrees everywhere, whatever len() does",
       u'print(char_len("Ação Ônibus")); print(char_len("")); print(char_len("abc"));\n',
@@ -2090,8 +2095,9 @@ agree("A6: structs, field mutation, enums+match, closures, optionals, try/catch"
       backends=('pyro', 'node', 'go', 'python'),
       expect="15\n8\nzero\n17\ncaught:boom")
 
-agree("A6: UTF-8 byte len, char_len, upper/lower, json_encode sorted, SplitMix64",
+agree("A6/#30: Unicode char len, byte_len, char_len, upper/lower, json_encode sorted, SplitMix64",
       'print(len("Ação"));\n'
+      'print(byte_len("Ação"));\n'
       'print(char_len("Ação"));\n'
       'print(upper("ação"));\n'
       'print(lower("AÇÃO"));\n'
@@ -2100,8 +2106,8 @@ agree("A6: UTF-8 byte len, char_len, upper/lower, json_encode sorted, SplitMix64
       'seed(42);\n'
       'print(random_int(1, 100));\n'
       'print(random_int(1, 100));\n',
-      backends=('pyro', 'go', 'python'),
-      expect="6\n4\nAÇÃO\nação\n{\"a\":1,\"b\":2}\n14\n92")
+      backends=('pyro', 'node', 'go', 'python'),
+      expect="4\n6\n4\nAÇÃO\nação\n{\"a\":1,\"b\":2}\n14\n92")
 
 # ── Phase 16 / Part C: ISSUES/13 (args/fields/ctors) & ISSUES/36 (go push) ──
 print("\n── Part C: ISSUES/13 array literals & ISSUES/36 push through call ──")

@@ -265,7 +265,7 @@ class TypeEnv:
                      'repeat', 'pad_start', 'pad_end', 'replace', 'join',
                      'read_file', 'env'):
                 return 'string'
-            if c in ('to_int', 'len', 'sign', 'gcd', 'find', 'count',
+            if c in ('to_int', 'len', 'byte_len', 'sign', 'gcd', 'find', 'count',
                      'index_of'):
                 return 'int'
             if c in ('has', 'starts_with', 'ends_with', 'contains',
@@ -1084,10 +1084,12 @@ class CodeGenCSharp:
         if c == 'len' and len(a) == 1:
             t = T(0)
             if t == 'string':
-                return f"((long){E(0)}.Length)"
+                return f"Cryo.StrLen({E(0)})"
             if is_map(t):
                 return f"((long){E(0)}.Count)"
             return f"((long){E(0)}.Count)"
+        if c == 'byte_len' and len(a) == 1:
+            return f"Cryo.ByteLen({E(0)})"
 
         # ── math ──
         if c == 'abs' and len(a) == 1:

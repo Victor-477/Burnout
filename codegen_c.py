@@ -242,7 +242,7 @@ class TypeEnv:
                                'concat', 'repeat', 'pad_start', 'pad_end', 'replace', 'join',
                                'read_file', 'env', 'exec'):
                 return 'string'
-            if node.callee in ('to_int', 'len', 'sign', 'gcd', 'find',
+            if node.callee in ('to_int', 'len', 'byte_len', 'sign', 'gcd', 'find',
                                'count', 'index_of', 'file_size'):
                 return 'int'
             if node.callee in ('file_exists', 'is_dir', 'make_dir', 'delete_file', 'write_file', 'append_file'):
@@ -1252,10 +1252,8 @@ class CodeGenC:
         if callee == 'join' and len(args) == 2:
             return f"cryo_str_join({self._expr(args[0])}, {self._expr(args[1])})"
         if callee == 'substr' and len(args) == 3:
-            # Cryo substr(s, start, n) takes a LENGTH; cryo_str_slice takes an
-            # END offset — pass start+n, and the helper clamps.
             s, st, n = (self._expr(a) for a in args)
-            return f"cryo_str_slice({s}, {st}, ({st}) + ({n}))"
+            return f"cryo_str_substr({s}, {st}, {n})"
         if callee == 'floor':
             return f"cryo_floor({self._expr(args[0])})"
         if callee == 'ceil':
@@ -1291,6 +1289,8 @@ class CodeGenC:
             if is_map(t):
                 return f"cryo_map_len({self._expr(a)})"
             return f"(({self._expr(a)})->length)"
+        if callee == 'byte_len' and len(args) == 1:
+            return f"cryo_str_byte_len({self._expr(args[0])})"
         if callee == 'input':
             prompt = self._expr(args[0]) if args else '""'
             return f"cryo_input({prompt})"
