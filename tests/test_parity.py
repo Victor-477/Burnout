@@ -2146,6 +2146,38 @@ agree("ISSUES/36: return-form workaround (xs = grow_ret(xs)) stays intact",
       backends=('pyro', 'node', 'go', 'python'),
       expect="3\n8")
 
+# ── ISSUES/37: unified catchable runtime faults & canonical messages ──
+print("\n── ISSUES/37: catchable runtime faults & canonical messages ──")
+agree("ISSUES/37: div/mod/array-oob/string-oob/unwrap/assert/throw caught with canonical text",
+      'try { int d = 0; int z = 1 / d; print(z); } catch (string e) { print(e); }\n'
+      'try { int d = 0; int z = 7 % d; print(z); } catch (string e) { print(e); }\n'
+      'try { int[] xs = [10, 20]; print(xs[9]); } catch (string e) { print(e); }\n'
+      'try { string s = "Ação"; print(s[9]); } catch (string e) { print(e); }\n'
+      'try { int? o = null; print(o!); } catch (string e) { print(e); }\n'
+      'try { assert(false, "a37"); } catch (string e) { print(e); }\n'
+      'try { throw("t37"); } catch (string e) { print(e); }\n'
+      'print("SURVIVED");\n',
+      backends=('pyro', 'node', 'go', 'python'),
+      expect="[Cryo Security] DivByZero: integer division\n"
+             "[Cryo Security] DivByZero: modulo\n"
+             "[Cryo Security] IndexError: index 9 out of bounds (len=2)\n"
+             "[Cryo Security] IndexError: string index out of bounds\n"
+             "[Cryo Security] unwrap of null value\n"
+             "[Cryo Assert] a37\n"
+             "t37\n"
+             "SURVIVED")
+
+agree("ISSUES/37: int64 overflow (+ - *) caught with canonical text",
+      'try { int a = 9223372036854775807; int b = 1; int c = a + b; print(c); } catch (string e) { print(e); }\n'
+      'try { int a = -9223372036854775807; int b = 5; int c = a - b; print(c); } catch (string e) { print(e); }\n'
+      'try { int a = 9223372036854775807; int b = 2; int c = a * b; print(c); } catch (string e) { print(e); }\n'
+      'print("SURVIVED");\n',
+      backends=('pyro', 'go', 'python'),
+      expect="[Cryo Security] Overflow: integer addition\n"
+             "[Cryo Security] Overflow: integer subtraction\n"
+             "[Cryo Security] Overflow: integer multiplication\n"
+             "SURVIVED")
+
 print(f"\n{_passed} passed, {_failed} failed"
       + (f", {_skipped} backend runs skipped" if _skipped else ""))
 sys.exit(1 if _failed else 0)

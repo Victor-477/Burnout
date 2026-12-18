@@ -222,12 +222,16 @@ struct Thrown {
 
 // ── integer arithmetic ──
 
+inline void fault(const std::string& msg) { throw Thrown(msg); }
+
 inline int64_t idiv(int64_t a, int64_t b) {
-    if (b == 0) abort_with("[Cryo Security] DivByZero: integer division");
+    if (b == 0) fault("[Cryo Security] DivByZero: integer division");
+    if (a == INT64_MIN && b == -1) fault("[Cryo Security] Overflow: INT64_MIN / -1");
     return a / b;
 }
 inline int64_t imod(int64_t a, int64_t b) {
-    if (b == 0) abort_with("[Cryo Security] DivByZero: integer division");
+    if (b == 0) fault("[Cryo Security] DivByZero: modulo");
+    if (a == INT64_MIN && b == -1) return 0;
     return a % b;
 }
 
@@ -238,7 +242,7 @@ template <class T> T& at(const Arr<T>& a, int64_t i) {
         std::ostringstream o;
         o << "[Cryo Security] IndexError: index " << i << " out of bounds (len="
           << (a ? a->size() : 0) << ")";
-        abort_with(o.str());
+        fault(o.str());
     }
     return (*a)[static_cast<size_t>(i)];
 }
@@ -249,7 +253,7 @@ template <class T> void set_at(const Arr<T>& a, int64_t i, const T& v) {
     if (!a || i < 0 || static_cast<size_t>(i) >= a->size()) {
         std::ostringstream o;
         o << "[Cryo Security] IndexError: index " << i << " out of bounds";
-        abort_with(o.str());
+        fault(o.str());
     }
     (*a)[static_cast<size_t>(i)] = v;
 }
@@ -280,12 +284,12 @@ inline std::string char_at(const std::string& s, int64_t i) {
             bp += step; ++ci;
         }
     }
-    abort_with("[Cryo Security] IndexError: string index out of bounds");
+    fault("[Cryo Security] IndexError: string index out of bounds");
     return "";
 }
 
 template <class T> T unwrap(const std::shared_ptr<T>& p) {
-    if (!p) abort_with("[Cryo Security] unwrap of null value");
+    if (!p) fault("[Cryo Security] unwrap of null value");
     return *p;
 }
 

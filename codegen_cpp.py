@@ -478,7 +478,7 @@ class CodeGenCpp:
             lines += ["// ── module state ──", ""] + self._globals + [""]
         if self._fns:
             lines += self._fns + [""]
-        lines += ["int main() {"] + self._main + ["    return 0;", "}", ""]
+        lines += ["int main() {", "  try {"] + self._main + ["    return 0;", "  } catch (const cryo::Thrown& _e) { cryo::abort_with(_e.value); }", "}", ""]
         return '\n'.join(lines)
 
     # ── statements ───────────────────────────────────────────

@@ -430,7 +430,7 @@ class CodeGenCSharp:
             lines += ["    // ── module state ──"] + self._fields + [""]
         if self._fns:
             lines += self._fns + [""]
-        lines += ["    public static void Main() {"] + self._main + ["    }", "}", ""]
+        lines += ["    public static void Main() {", "        try {"] + self._main + ["        } catch (CryoThrow _e) { Cryo.AbortV(_e.Value); }", "    }", "}", ""]
         return '\n'.join(lines)
 
     # ── statements ───────────────────────────────────────────

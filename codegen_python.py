@@ -131,7 +131,7 @@ def _cryo_is_int(v):
 
 def _cryo_chk_i64(v, op):
     if v < _I64_MIN or v > _I64_MAX:
-        _cryo_fatal(f"[Cryo Security] Overflow: integer {op}")
+        raise _CryoThrow(f"[Cryo Security] Overflow: integer {op}")
     return v
 
 
@@ -161,21 +161,23 @@ def _cryo_mul(a, b, safe=True):
 def _cryo_div(a, b, safe=True):
     if _cryo_is_int(a) and _cryo_is_int(b):
         if b == 0:
-            _cryo_fatal("[Cryo Security] DivByZero: integer division")
+            raise _CryoThrow("[Cryo Security] DivByZero: integer division")
         if safe and a == _I64_MIN and b == -1:
-            _cryo_fatal("[Cryo Security] Overflow: integer division")
+            raise _CryoThrow("[Cryo Security] Overflow: INT64_MIN / -1")
         q = abs(a) // abs(b)
         return -q if (a < 0) ^ (b < 0) else q
-    fb = float(b)
+    fa, fb = float(a), float(b)
     if fb == 0.0:
-        _cryo_fatal("[Cryo Security] DivByZero: float division")
-    return float(a) / fb
+        if fa == 0.0:
+            return float('nan')
+        return float('inf') if ((fa > 0.0) == (_math.copysign(1.0, fb) > 0.0)) else float('-inf')
+    return fa / fb
 
 
 def _cryo_mod(a, b, safe=True):
     if _cryo_is_int(a) and _cryo_is_int(b):
         if b == 0:
-            _cryo_fatal("[Cryo Security] DivByZero: modulo")
+            raise _CryoThrow("[Cryo Security] DivByZero: modulo")
         if a == _I64_MIN and b == -1:
             return 0
         q = abs(a) // abs(b)
@@ -184,7 +186,7 @@ def _cryo_mod(a, b, safe=True):
         return a - q * b
     fb = float(b)
     if fb == 0.0:
-        _cryo_fatal("[Cryo Security] DivByZero: modulo")
+        return float('nan')
     return _math.fmod(float(a), fb)
 
 
@@ -256,11 +258,11 @@ def _cryo_index_get(obj, idx, safe=True):
         return obj.get(idx, None)
     if isinstance(obj, str):
         if safe and (idx < 0 or idx >= len(obj)):
-            _cryo_fatal("[Cryo Security] IndexError: string index out of bounds")
+            raise _CryoThrow("[Cryo Security] IndexError: string index out of bounds")
         return obj[idx]
     if isinstance(obj, list):
         if safe and (idx < 0 or idx >= len(obj)):
-            _cryo_fatal(f"[Cryo Security] IndexError: index {idx} out of bounds (len={len(obj)})")
+            raise _CryoThrow(f"[Cryo Security] IndexError: index {idx} out of bounds (len={len(obj)})")
         return obj[idx]
     return obj[idx]
 
@@ -271,7 +273,7 @@ def _cryo_index_set(obj, idx, val, safe=True):
         return
     if isinstance(obj, list):
         if safe and (idx < 0 or idx >= len(obj)):
-            _cryo_fatal(f"[Cryo Security] IndexError: index {idx} out of bounds")
+            raise _CryoThrow(f"[Cryo Security] IndexError: index {idx} out of bounds")
         obj[idx] = val
         return
     obj[idx] = val

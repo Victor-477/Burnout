@@ -417,8 +417,7 @@ class CodeGenNode:
                   "}", ""]
         if 'idiv' in self._helpers:
             H += ["function cryoIDiv(a, b) {",
-                  "  if (b === 0) throw new Error("
-                  "'[Cryo Security] DivByZero: integer division');",
+                  "  if (b === 0) throw '[Cryo Security] DivByZero: integer division';",
                   "  return Math.trunc(a / b);   // integer division (truncates toward zero)",
                   "}", ""]
         if 'index' in self._helpers:
@@ -547,13 +546,12 @@ class CodeGenNode:
                   "}", ""]
         if 'mod' in self._helpers:
             H += ["function cryoMod(a, b) {",
-                  "  if (b === 0) throw new Error("
-                  "'[Cryo Security] DivByZero: modulo');",
+                  "  if (b === 0) throw '[Cryo Security] DivByZero: modulo';",
                   "  return a % b;",
                   "}", ""]
         if 'unwrap' in self._helpers:
             H += ["function cryoUnwrap(x) {",
-                  "  if (x == null) throw new Error('[Cryo Security] unwrap of null');",
+                  "  if (x == null) throw '[Cryo Security] unwrap of null value';",
                   "  return x;",
                   "}", ""]
         if 'prng' in self._helpers:

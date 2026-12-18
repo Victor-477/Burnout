@@ -1029,7 +1029,7 @@ class CodeGenGo:
                   "\treturn d", "}", ""]
         if 'unwrap' in self._helpers:
             H += ["func cryoUnwrap[T any](p *T) T {",
-                  "\tif p == nil {", '\t\tpanic("[Cryo Security] NullPointer: unwrap of null optional")', "\t}",
+                  "\tif p == nil {", '\t\tpanic("[Cryo Security] unwrap of null value")', "\t}",
                   "\treturn *p", "}", ""]
         if 'sameptr' in self._helpers:
             self._imports.add('reflect')

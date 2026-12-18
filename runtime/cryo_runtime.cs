@@ -136,12 +136,16 @@ public static class Cryo {
 
     // ── integer arithmetic ──
 
+    public static T Fault<T>(string msg) { throw new CryoThrow(msg); }
+
     public static long IDiv(long a, long b) {
-        if (b == 0) return Abort<long>("[Cryo Security] DivByZero: integer division");
+        if (b == 0) return Fault<long>("[Cryo Security] DivByZero: integer division");
+        if (a == long.MinValue && b == -1) return Fault<long>("[Cryo Security] Overflow: INT64_MIN / -1");
         return a / b;
     }
     public static long IMod(long a, long b) {
-        if (b == 0) return Abort<long>("[Cryo Security] DivByZero: integer division");
+        if (b == 0) return Fault<long>("[Cryo Security] DivByZero: modulo");
+        if (a == long.MinValue && b == -1) return 0;
         return a % b;
     }
 
@@ -149,7 +153,7 @@ public static class Cryo {
 
     public static T At<T>(List<T> xs, long i) {
         if (i < 0 || i >= xs.Count)
-            return Abort<T>("[Cryo Security] IndexError: index " + i +
+            return Fault<T>("[Cryo Security] IndexError: index " + i +
                             " out of bounds (len=" + xs.Count + ")");
         return xs[(int)i];
     }
@@ -157,7 +161,7 @@ public static class Cryo {
     // match, not to tidy up.
     public static void SetAt<T>(List<T> xs, long i, T v) {
         if (i < 0 || i >= xs.Count) {
-            AbortV("[Cryo Security] IndexError: index " + i + " out of bounds");
+            Fault<int>("[Cryo Security] IndexError: index " + i + " out of bounds");
             return;
         }
         xs[(int)i] = v;
@@ -192,17 +196,17 @@ public static class Cryo {
                 }
             }
         }
-        return Abort<string>("[Cryo Security] IndexError: string index out of bounds");
+        return Fault<string>("[Cryo Security] IndexError: string index out of bounds");
     }
 
     // ── optionals ──
 
     public static T Unwrap<T>(Nullable<T> v) where T : struct {
-        if (!v.HasValue) return Abort<T>("[Cryo Security] unwrap of null value");
+        if (!v.HasValue) return Fault<T>("[Cryo Security] unwrap of null value");
         return v.Value;
     }
     public static string UnwrapS(string v) {
-        if (v == null) return Abort<string>("[Cryo Security] unwrap of null value");
+        if (v == null) return Fault<string>("[Cryo Security] unwrap of null value");
         return v;
     }
 
