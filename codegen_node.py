@@ -110,7 +110,7 @@ class _Types:
             return t if t not in ('unknown', 'null') else self.infer(node.else_value)
         if isinstance(node, CallExpr):
             b = {'len': 'int', 'byte_len': 'int', 'read_bytes': 'int[]', 'self_exe': 'string',
-                 'polyglot_exec': 'map<string,any>',
+                 'polyglot_exec': 'map<string,any>', 'cpu_count': 'int',
                  'to_int': 'int', 'to_string': 'string',
                  'to_number': 'number', 'sqrt': 'number', 'pow': 'number',
                  'abs': 'number', 'floor': 'number', 'ceil': 'number',
@@ -1324,6 +1324,13 @@ class CodeGenNode:
             raise CodeGenNodeError("pyro_run_capture() requires the Pyro VM; use --backend pyro.")
         if c == 'pyro_call':
             raise CodeGenNodeError("pyro_call() requires the Pyro VM; use --backend pyro.")
+        if c == 'cpu_count' and len(a) == 0:
+            self._require('os')
+            return "BigInt(Math.max(1, os.cpus().length))"
+        if c in ('thread_spawn', 'thread_join', 'chan_new', 'chan_send', 'chan_recv',
+                 'chan_try_recv', 'chan_close', 'mutex_new', 'mutex_lock', 'mutex_unlock',
+                 'atomic_new', 'atomic_load', 'atomic_store', 'atomic_add', 'atomic_cas'):
+            raise CodeGenNodeError(f"multi-threading '{c}()' is not supported in the node backend; use --backend pyro or go.")
         if c == 'polyglot_exec' and len(a) == 3:
             self._helpers.add('sandbox')
             return (

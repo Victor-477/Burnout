@@ -1531,6 +1531,12 @@ class CodeGenPython:
             raise CodeGenPythonError("pyro_call() requires the Pyro VM; use --backend pyro.")
         if name == 'polyglot_exec':
             return f"_cryo_polyglot_exec({A(0)}, {A(1)}, {A(2)})"
+        if name == 'cpu_count':
+            return "(_os.cpu_count() or 1)"
+        if name in ('thread_spawn', 'thread_join', 'chan_new', 'chan_send', 'chan_recv',
+                    'chan_try_recv', 'chan_close', 'mutex_new', 'mutex_lock', 'mutex_unlock',
+                    'atomic_new', 'atomic_load', 'atomic_store', 'atomic_add', 'atomic_cas'):
+            raise CodeGenPythonError(f"multi-threading '{name}()' is not supported in the Python backend; use --backend pyro or go.")
         if name == 'file_exists': return f"_os.path.exists({A(0)})"
         if name == 'is_dir': return f"_os.path.isdir({A(0)})"
         if name == 'list_dir': return f"_cryo_list_dir({A(0)})"

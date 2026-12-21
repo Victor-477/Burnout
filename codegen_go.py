@@ -269,6 +269,10 @@ class TypeEnv:
                        'append_file': 'bool', 'sha256': 'string', 'hmac_sha256': 'string', 'random_token': 'string', 'typeof': 'string', 'byte_len': 'int',
                        'read_bytes': 'int[]', 'self_exe': 'string', 'run_pyro': 'int',
                        'pyro_run_capture': 'map<string,any>', 'pyro_call': 'map<string,any>', 'polyglot_exec': 'map<string,any>',
+                       'cpu_count': 'int', 'thread_spawn': 'int', 'thread_join': 'any',
+                       'chan_new': 'int', 'chan_send': 'bool', 'chan_recv': 'any', 'chan_try_recv': 'map<string,any>',
+                       'mutex_new': 'int',
+                       'atomic_new': 'int', 'atomic_load': 'int', 'atomic_add': 'int', 'atomic_cas': 'bool',
                        'pyro_open': 'bool',
                        'sign': 'int', 'gcd': 'int', 'hypot': 'number',
                        'upper': 'string', 'lower': 'string', 'trim': 'string',
@@ -1185,6 +1189,93 @@ class CodeGenGo:
                   "\tp, err := os.Executable()",
                   '\tif err != nil { return "" }',
                   "\treturn p", "}", ""]
+        if 'anytoint' in self._helpers:
+            self._imports.add('strconv')
+            H += ["func cryoAnyToInt(v any) int64 {",
+                  "\tswitch x := v.(type) {",
+                  "\tcase int64: return x",
+                  "\tcase int: return int64(x)",
+                  "\tcase float64: return int64(x)",
+                  "\tcase bool: if x { return 1 }; return 0",
+                  "\tcase string: n, _ := strconv.ParseInt(x, 10, 64); return n",
+                  "\tdefault: return 0",
+                  "\t}", "}", ""]
+        if 'threads' in self._helpers:
+            self._imports.update(('sync', 'sync/atomic', 'fmt'))
+            H += [
+                "type cryoThreadRec struct { done chan struct{}; res any; errMsg string }",
+                "type cryoChanRec struct { ch chan any; mu sync.Mutex; closed bool }",
+                "var cryoSyncId atomic.Int64",
+                "var cryoSyncMu sync.Mutex",
+                "var cryoThreads = map[int64]*cryoThreadRec{}",
+                "var cryoChans = map[int64]*cryoChanRec{}",
+                "var cryoMutexes = map[int64]*sync.Mutex{}",
+                "var cryoAtomics = map[int64]*atomic.Int64{}",
+                "func cryoThreadSpawn[T any](fn func() T) int64 {",
+                "\tid := cryoSyncId.Add(1)",
+                "\tth := &cryoThreadRec{done: make(chan struct{})}",
+                "\tcryoSyncMu.Lock(); cryoThreads[id] = th; cryoSyncMu.Unlock()",
+                "\tgo func() {",
+                "\t\tdefer func() {",
+                "\t\t\tif r := recover(); r != nil { th.errMsg = fmt.Sprint(r) }",
+                "\t\t\tclose(th.done)",
+                "\t\t}()",
+                "\t\tth.res = fn()",
+                "\t}()",
+                "\treturn id",
+                "}",
+                "func cryoThreadJoin(id int64) any {",
+                "\tcryoSyncMu.Lock(); th, ok := cryoThreads[id]; cryoSyncMu.Unlock()",
+                '\tif !ok { panic(fmt.Sprintf("[Cryo Concurrency] invalid thread handle %d", id)) }',
+                "\t<-th.done",
+                '\tif th.errMsg != "" { panic(th.errMsg) }',
+                "\treturn th.res",
+                "}",
+                "func cryoChanNew(c int64) int64 {",
+                "\tif c < 0 { c = 0 }",
+                "\tid := cryoSyncId.Add(1)",
+                "\tcryoSyncMu.Lock(); cryoChans[id] = &cryoChanRec{ch: make(chan any, int(c))}; cryoSyncMu.Unlock()",
+                "\treturn id",
+                "}",
+                "func cryoChanSend(id int64, v any) (sent bool) {",
+                "\tcryoSyncMu.Lock(); ch, ok := cryoChans[id]; cryoSyncMu.Unlock()",
+                "\tif !ok { return false }",
+                "\tch.mu.Lock(); if ch.closed { ch.mu.Unlock(); return false }; ch.mu.Unlock()",
+                "\tdefer func() { if recover() != nil { sent = false } }()",
+                "\tch.ch <- v; return true",
+                "}",
+                "func cryoChanRecv(id int64) any {",
+                "\tcryoSyncMu.Lock(); ch, ok := cryoChans[id]; cryoSyncMu.Unlock()",
+                "\tif !ok { return nil }",
+                "\tv, open := <-ch.ch; if !open { return nil }; return v",
+                "}",
+                "func cryoChanTryRecv(id int64) map[string]any {",
+                "\tcryoSyncMu.Lock(); ch, ok := cryoChans[id]; cryoSyncMu.Unlock()",
+                '\tif !ok { return map[string]any{"ok": false, "value": nil, "closed": true} }',
+                "\tselect {",
+                "\tcase v, open := <-ch.ch:",
+                '\t\tif !open { return map[string]any{"ok": false, "value": nil, "closed": true} }',
+                '\t\treturn map[string]any{"ok": true, "value": v, "closed": false}',
+                "\tdefault:",
+                '\t\treturn map[string]any{"ok": false, "value": nil, "closed": false}',
+                "\t}",
+                "}",
+                "func cryoChanClose(id int64) {",
+                "\tcryoSyncMu.Lock(); ch, ok := cryoChans[id]; cryoSyncMu.Unlock()",
+                "\tif !ok { return }",
+                "\tch.mu.Lock(); if !ch.closed { ch.closed = true; close(ch.ch) }; ch.mu.Unlock()",
+                "}",
+                "func cryoMutexNew() int64 { id := cryoSyncId.Add(1); cryoSyncMu.Lock(); cryoMutexes[id] = &sync.Mutex{}; cryoSyncMu.Unlock(); return id }",
+                "func cryoMutexLock(id int64) { cryoSyncMu.Lock(); m, ok := cryoMutexes[id]; cryoSyncMu.Unlock(); if ok { m.Lock() } }",
+                "func cryoMutexUnlock(id int64) { cryoSyncMu.Lock(); m, ok := cryoMutexes[id]; cryoSyncMu.Unlock(); if ok { m.Unlock() } }",
+                "func cryoWithLock[T any](id int64, fn func() T) T { cryoMutexLock(id); defer cryoMutexUnlock(id); return fn() }",
+                "func cryoAtomicNew(v int64) int64 { id := cryoSyncId.Add(1); a := &atomic.Int64{}; a.Store(v); cryoSyncMu.Lock(); cryoAtomics[id] = a; cryoSyncMu.Unlock(); return id }",
+                "func cryoAtomicLoad(id int64) int64 { cryoSyncMu.Lock(); a, ok := cryoAtomics[id]; cryoSyncMu.Unlock(); if !ok { return 0 }; return a.Load() }",
+                "func cryoAtomicStore(id, v int64) { cryoSyncMu.Lock(); a, ok := cryoAtomics[id]; cryoSyncMu.Unlock(); if ok { a.Store(v) } }",
+                "func cryoAtomicAdd(id, d int64) int64 { cryoSyncMu.Lock(); a, ok := cryoAtomics[id]; cryoSyncMu.Unlock(); if !ok { return 0 }; return a.Add(d) }",
+                "func cryoAtomicCAS(id, o, n int64) bool { cryoSyncMu.Lock(); a, ok := cryoAtomics[id]; cryoSyncMu.Unlock(); if !ok { return false }; return a.CompareAndSwap(o, n) }",
+                "",
+            ]
         if 'polyglot' in self._helpers:
             self._imports.update(('os', 'os/exec', 'bytes', 'strings', 'runtime', 'time'))
             H += ["func cryoPolyglotExec(lang, code, inputJSON string) map[string]any {",
@@ -2989,6 +3080,9 @@ class CodeGenGo:
     def _call(self, node: CallExpr) -> str:
         c = node.callee
         a = node.args
+        if c == '__cryo_with_lock' and len(a) == 2:
+            self._helpers.add('threads')
+            return f"cryoWithLock({self._expr(a[0])}, {self._expr(a[1])})"
         # user-defined functions shadow stdlib builtins (print/len/has/keys stay reserved)
         if c in self.te._fns and c not in ('print', 'len', 'has', 'keys'):
             # 11.33 — the mangled spelling of an enum constructor. Both `Ok` and
@@ -3044,10 +3138,14 @@ class CodeGenGo:
         if c == 'to_string':
             self._helpers.add('str'); return f"cryoStr({self._expr(a[0])})"
         if c == 'to_int':
-            # string -> parse with strconv; numeric -> direct cast
-            if self.te.infer(a[0]) == 'string':
+            # string -> parse with strconv; any -> runtime type switch; numeric -> direct cast
+            at = self.te.infer(a[0])
+            if at == 'string':
                 self._helpers.add('parseint')
                 return f"cryoParseInt({self._expr(a[0])})"
+            if at in ('any', 'unknown'):
+                self._helpers.add('anytoint')
+                return f"cryoAnyToInt({self._expr(a[0])})"
             return f"int64({self._expr(a[0])})"
         if c == 'to_number':
             if self.te.infer(a[0]) == 'string':
@@ -3319,6 +3417,58 @@ class CodeGenGo:
         if c == 'polyglot_exec' and len(a) == 3:
             self._helpers.update(('polyglot', 'sandbox'))
             return f"cryoPolyglotExec({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])})"
+        # ── Phase 19: OS multi-threading, channels, mutexes & atomics ──
+        if c == 'cpu_count' and len(a) == 0:
+            self._imports.add('runtime')
+            return "int64(runtime.NumCPU())"
+        if c == 'thread_spawn' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoThreadSpawn({self._expr(a[0])})"
+        if c == 'thread_join' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoThreadJoin({self._expr(a[0])})"
+        if c == 'chan_new' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoChanNew({self._expr(a[0])})"
+        if c == 'chan_send' and len(a) == 2:
+            self._helpers.add('threads')
+            return f"cryoChanSend({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == 'chan_recv' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoChanRecv({self._expr(a[0])})"
+        if c == 'chan_try_recv' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoChanTryRecv({self._expr(a[0])})"
+        if c == 'chan_close' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoChanClose({self._expr(a[0])})"
+        if c == 'mutex_new' and len(a) == 0:
+            self._helpers.add('threads')
+            return "cryoMutexNew()"
+        if c == 'mutex_lock' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoMutexLock({self._expr(a[0])})"
+        if c == 'mutex_unlock' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoMutexUnlock({self._expr(a[0])})"
+        if c == '__cryo_with_lock' and len(a) == 2:
+            self._helpers.add('threads')
+            return f"cryoWithLock({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == 'atomic_new' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoAtomicNew({self._expr(a[0])})"
+        if c == 'atomic_load' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoAtomicLoad({self._expr(a[0])})"
+        if c == 'atomic_store' and len(a) == 2:
+            self._helpers.add('threads')
+            return f"cryoAtomicStore({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == 'atomic_add' and len(a) == 2:
+            self._helpers.add('threads')
+            return f"cryoAtomicAdd({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == 'atomic_cas' and len(a) == 3:
+            self._helpers.add('threads')
+            return f"cryoAtomicCAS({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])})"
         # ── Phase 3: Native LLM ──
         if c == 'schema_of' and len(a) == 1 and isinstance(a[0], Identifier):
             return self._json_schema(a[0].name)

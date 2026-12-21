@@ -170,6 +170,23 @@ NATIVES = {
     'pyro_run_capture': (78, 3),
     'pyro_call':        (79, 4),
     'polyglot_exec':    (80, 3),
+    # ── Phase 19: true OS multi-threading, channels, mutexes & atomics ──
+    'cpu_count':        (81, 0),
+    'thread_spawn':     (82, 1),
+    'thread_join':      (83, 1),
+    'chan_new':         (84, 1),
+    'chan_send':        (85, 2),
+    'chan_recv':        (86, 1),
+    'chan_try_recv':    (87, 1),
+    'chan_close':       (88, 1),
+    'mutex_new':        (89, 0),
+    'mutex_lock':       (90, 1),
+    'mutex_unlock':     (91, 1),
+    'atomic_new':       (92, 1),
+    'atomic_load':      (93, 1),
+    'atomic_store':     (94, 2),
+    'atomic_add':       (95, 2),
+    'atomic_cas':       (96, 3),
 }
 
 _BRIDGED_FOREIGN_LANGS = {
