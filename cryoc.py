@@ -94,5 +94,9 @@ if __name__ == '__main__':
         # with zero Python/Go/Node runtime dependency on the target machine.
         import build_native_cli as _build_self
         sys.exit(_build_self.main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'bindgen':
+        # Phase 18 — generate Python/Node/Go/C host bindings for a Cryo/.pyro module
+        import bindgen as _bindgen
+        sys.exit(_bindgen.main(sys.argv[2:]))
     else:
         main()

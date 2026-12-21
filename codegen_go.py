@@ -1209,7 +1209,7 @@ class CodeGenGo:
                   "\tvar cmd *exec.Cmd",
                   '\tswitch l {',
                   '\tcase "python", "py":',
-                  '\t\tpy := "python3"; if _, e := exec.LookPath(py); e != nil { py = "python" }',
+                  '\t\tpy := "python3"; if runtime.GOOS == "windows" { py = "python" } else if _, e := exec.LookPath(py); e != nil { py = "python" }',
                   "\t\tcmd = exec.Command(py, tmpPath)",
                   '\tcase "node", "js", "javascript": cmd = exec.Command("node", tmpPath)',
                   '\tcase "go": cmd = exec.Command("go", "run", tmpPath)',
