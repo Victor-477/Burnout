@@ -109,7 +109,8 @@ class _Types:
             t = self.infer(node.then_value)
             return t if t not in ('unknown', 'null') else self.infer(node.else_value)
         if isinstance(node, CallExpr):
-            b = {'len': 'int', 'byte_len': 'int', 'to_int': 'int', 'to_string': 'string',
+            b = {'len': 'int', 'byte_len': 'int', 'read_bytes': 'int[]', 'self_exe': 'string',
+                 'to_int': 'int', 'to_string': 'string',
                  'to_number': 'number', 'sqrt': 'number', 'pow': 'number',
                  'abs': 'number', 'floor': 'number', 'ceil': 'number',
                  'round': 'number', 'min': 'number', 'max': 'number',
@@ -1310,6 +1311,14 @@ class CodeGenNode:
             # (guard(), expr) — the comma operator, PARENTHESISED. Without the
             # parens `let x = guard(), expr` parses as two declarations.
             return f"(cryoSandboxGuard('read_file()'), " + f"((function(){{ try {{ return fs.readFileSync({A(0)}, 'utf8'); }} catch(e) {{ return \"\"; }} }})()))"
+        if c == 'read_bytes' and len(a) == 1:
+            self._require('fs')
+            self._helpers.add('sandbox')
+            return f"(cryoSandboxGuard('read_bytes()'), " + f"((function(){{ try {{ return Array.from(fs.readFileSync({A(0)}), b => BigInt(b)); }} catch(e) {{ return []; }} }})()))"
+        if c == 'self_exe' and len(a) == 0:
+            return "process.execPath"
+        if c == 'run_pyro':
+            raise CodeGenNodeError("run_pyro() requires the Pyro VM; use --backend pyro.")
         if c == 'env' and len(a) == 1:
             self._helpers.add('sandbox')
             # (guard(), expr) — the comma operator, PARENTHESISED. Without the

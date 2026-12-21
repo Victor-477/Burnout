@@ -162,6 +162,10 @@ NATIVES = {
     'random_token': (71, 1), 'append_file':  (72, 2),
     'typeof':       (73, 1),
     'byte_len':     (74, 1),
+    # ── Phase 17: native self-hosted compiler & bundler ──
+    'read_bytes':   (75, 1),
+    'self_exe':     (76, 0),
+    'run_pyro':     (77, 2),
 }
 
 def _isize(op: int) -> int:

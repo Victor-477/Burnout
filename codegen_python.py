@@ -639,6 +639,15 @@ def _cryo_write_bytes(p, arr):
         return False
 
 
+def _cryo_read_bytes(p):
+    _cryo_sandbox_guard("read_bytes()")
+    try:
+        with open(p, 'rb') as f:
+            return list(f.read())
+    except OSError:
+        return []
+
+
 def _cryo_list_dir(p):
     _cryo_sandbox_guard("list_dir()")
     try:
@@ -1469,6 +1478,10 @@ class CodeGenPython:
         if name == 'append_file': return f"_cryo_append_file({A(0)}, {A(1)})"
         if name == 'write_file_atomic': return f"_cryo_write_file_atomic({A(0)}, {A(1)})"
         if name == 'write_bytes': return f"_cryo_write_bytes({A(0)}, {A(1)})"
+        if name == 'read_bytes': return f"_cryo_read_bytes({A(0)})"
+        if name == 'self_exe': return "_sys.executable"
+        if name == 'run_pyro':
+            raise CodeGenPythonError("run_pyro() requires the Pyro VM; use --backend pyro.")
         if name == 'file_exists': return f"_os.path.exists({A(0)})"
         if name == 'is_dir': return f"_os.path.isdir({A(0)})"
         if name == 'list_dir': return f"_cryo_list_dir({A(0)})"

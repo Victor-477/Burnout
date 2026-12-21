@@ -267,6 +267,7 @@ class TypeEnv:
                        'pyro_args': 'string[]', 'pyro_time': 'int',
                        'pyro_read': 'string', 'pyro_write_file': 'bool',
                        'append_file': 'bool', 'sha256': 'string', 'hmac_sha256': 'string', 'random_token': 'string', 'typeof': 'string', 'byte_len': 'int',
+                       'read_bytes': 'int[]', 'self_exe': 'string', 'run_pyro': 'int',
                        'pyro_open': 'bool',
                        'sign': 'int', 'gcd': 'int', 'hypot': 'number',
                        'upper': 'string', 'lower': 'string', 'trim': 'string',
@@ -1167,6 +1168,22 @@ class CodeGenGo:
                   "\tbuf := make([]byte, len(data))",
                   "\tfor i, v := range data { buf[i] = byte(v & 0xFF) }",
                   "\treturn os.WriteFile(path, buf, 0644) == nil", "}", ""]
+        if 'readbytes' in self._helpers:
+            self._imports.add('os')
+            H += ["// cryoReadBytes: reads a file into an int[] of unsigned bytes.",
+                  "func cryoReadBytes(path string) []int64 {",
+                  '\tcryoSandboxGuard("read_bytes()")',
+                  "\traw, err := os.ReadFile(path)",
+                  "\tif err != nil { return []int64{} }",
+                  "\tout := make([]int64, len(raw))",
+                  "\tfor i, b := range raw { out[i] = int64(b) }",
+                  "\treturn out", "}", ""]
+        if 'selfexe' in self._helpers:
+            self._imports.add('os')
+            H += ["func cryoSelfExe() string {",
+                  "\tp, err := os.Executable()",
+                  '\tif err != nil { return "" }',
+                  "\treturn p", "}", ""]
         if 'llm' in self._helpers:
             self._imports.update(('os', 'net/http', 'io', 'encoding/json', 'bytes', 'fmt', 'time', 'strings'))
             self._imports.add('strconv')
@@ -3247,6 +3264,14 @@ class CodeGenGo:
         if c == 'write_bytes' and len(a) == 2:
             self._helpers.update(('writebytes', 'sandbox'))
             return f"cryoWriteBytes({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == 'read_bytes' and len(a) == 1:
+            self._helpers.update(('readbytes', 'sandbox'))
+            return f"cryoReadBytes({self._expr(a[0])})"
+        if c == 'self_exe' and len(a) == 0:
+            self._helpers.add('selfexe')
+            return "cryoSelfExe()"
+        if c == 'run_pyro':
+            raise CodeGenGoError("run_pyro() requires the Pyro VM; use --backend pyro.")
         # ── Phase 3: Native LLM ──
         if c == 'schema_of' and len(a) == 1 and isinstance(a[0], Identifier):
             return self._json_schema(a[0].name)
