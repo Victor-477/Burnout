@@ -89,5 +89,10 @@ if __name__ == '__main__':
         # anything.
         import bundle as _bundle
         sys.exit(_bundle.main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'build-self':
+        # Phase 17 — build the 100% native standalone Cryo CLI (`cryoc_native.exe`)
+        # with zero Python/Go/Node runtime dependency on the target machine.
+        import build_native_cli as _build_self
+        sys.exit(_build_self.main(sys.argv[2:]))
     else:
         main()
