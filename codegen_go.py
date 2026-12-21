@@ -2250,7 +2250,10 @@ class CodeGenGo:
             self._emit("}")
 
     def _while(self, n: While):
-        self._emit(f"for {self._expr(n.condition)} {{")
+        if isinstance(n.condition, Literal) and n.condition.kind == 'bool' and n.condition.value is True:
+            self._emit("for {")
+        else:
+            self._emit(f"for {self._expr(n.condition)} {{")
         self._indent += 1
         self._loop_depth += 1
         self.te.push()
