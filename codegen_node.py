@@ -110,6 +110,7 @@ class _Types:
             return t if t not in ('unknown', 'null') else self.infer(node.else_value)
         if isinstance(node, CallExpr):
             b = {'len': 'int', 'byte_len': 'int', 'read_bytes': 'int[]', 'self_exe': 'string',
+                 'polyglot_exec': 'map<string,any>',
                  'to_int': 'int', 'to_string': 'string',
                  'to_number': 'number', 'sqrt': 'number', 'pow': 'number',
                  'abs': 'number', 'floor': 'number', 'ceil': 'number',
@@ -1319,6 +1320,33 @@ class CodeGenNode:
             return "process.execPath"
         if c == 'run_pyro':
             raise CodeGenNodeError("run_pyro() requires the Pyro VM; use --backend pyro.")
+        if c == 'pyro_run_capture':
+            raise CodeGenNodeError("pyro_run_capture() requires the Pyro VM; use --backend pyro.")
+        if c == 'pyro_call':
+            raise CodeGenNodeError("pyro_call() requires the Pyro VM; use --backend pyro.")
+        if c == 'polyglot_exec' and len(a) == 3:
+            self._helpers.add('sandbox')
+            return (
+                f"(cryoSandboxGuard('polyglot_exec()'), ((function(_l,_c,_in){{"
+                f"const _t0=Date.now(),_fs=require('fs'),_os=require('os'),_p=require('path'),_cp=require('child_process');"
+                f"const _ll=String(_l).trim().toLowerCase();"
+                f"const _win=process.platform==='win32';"
+                f"const _ext=(_ll==='python'||_ll==='py')?'.py':(_ll==='node'||_ll==='js'||_ll==='javascript')?'.js':_ll==='go'?'.go':(_ll==='shell'||_ll==='sh'||_ll==='powershell'||_ll==='bash')?(_win?'.ps1':'.sh'):'';"
+                f"if(!_ext)return {{ok:false,exit_code:1n,stdout:'',stderr:'unsupported polyglot language: '+_l,duration_ms:BigInt(Date.now()-_t0)}};"
+                f"const _f=_p.join(_os.tmpdir(),'cryo_pg_'+process.pid+'_'+Math.random().toString(36).slice(2)+_ext);"
+                f"_fs.writeFileSync(_f,String(_c),'utf8');"
+                f"try{{"
+                f"let _bin,_args;"
+                f"if(_ext==='.py'){{_bin=_win?'python':'python3';_args=[_f];}}"
+                f"else if(_ext==='.js'){{_bin=process.execPath;_args=[_f];}}"
+                f"else if(_ext==='.go'){{_bin='go';_args=['run',_f];}}"
+                f"else{{_bin=_win?'powershell':'sh';_args=_win?['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',_f]:[_f];}}"
+                f"const _r=_cp.spawnSync(_bin,_args,{{input:String(_in),encoding:'utf8',env:Object.assign({{}},process.env,{{CRYO_INPUT:String(_in),PYTHONIOENCODING:'utf-8'}})}});"
+                f"const _ec=BigInt(_r.status==null?1:_r.status);"
+                f"return {{ok:_ec===0n,exit_code:_ec,stdout:_r.stdout||'',stderr:_r.stderr||(_r.error?_r.error.message:''),duration_ms:BigInt(Date.now()-_t0)}};"
+                f"}}finally{{try{{_fs.unlinkSync(_f);}}catch(_e){{}}}}"
+                f"}})({A(0)},{A(1)},{A(2)})))"
+            )
         if c == 'env' and len(a) == 1:
             self._helpers.add('sandbox')
             # (guard(), expr) — the comma operator, PARENTHESISED. Without the

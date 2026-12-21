@@ -166,6 +166,14 @@ NATIVES = {
     'read_bytes':   (75, 1),
     'self_exe':     (76, 0),
     'run_pyro':     (77, 2),
+    # ── Phase 18: AI .pyro introspection/call + polyglot runtime bridge ──
+    'pyro_run_capture': (78, 3),
+    'pyro_call':        (79, 4),
+    'polyglot_exec':    (80, 3),
+}
+
+_BRIDGED_FOREIGN_LANGS = {
+    'python', 'py', 'node', 'js', 'javascript', 'shell', 'sh', 'powershell', 'bash',
 }
 
 def _isize(op: int) -> int:
@@ -367,7 +375,14 @@ class CodeGenPyro:
                     self._perms.setdefault(k, []).extend(vals)
             elif isinstance(n, (Import, Library)):
                 pass
-            elif isinstance(n, (SkillDecl, ForeignBlock)):
+            elif isinstance(n, ForeignBlock):
+                if n.lang.strip().lower() in _BRIDGED_FOREIGN_LANGS:
+                    top.append(n)
+                else:
+                    raise CodeGenPyroError(
+                        f"foreign block '>{n.lang}(...)' is not supported in the pyro backend "
+                        f"(use --backend {n.lang.strip().lower()} or bridged languages: python, node, shell).")
+            elif isinstance(n, SkillDecl):
                 raise CodeGenPyroError(
                     f"'{type(n).__name__}' is not yet supported in the pyro backend "
                     f"(bytecode: scalars, arrays, maps, structs, enums, functions and flow).")
@@ -645,6 +660,8 @@ class CodeGenPyro:
         elif isinstance(n, TryCatch):           self._try(n)
         elif isinstance(n, (SafetyBlock, Block)):
             for s in n.body: self._stmt(s)
+        elif isinstance(n, ForeignBlock):
+            self._foreign_block(n)
         elif isinstance(n, CallExpr) and n.callee == 'throw':
             arg = n.args[0] if n.args else Literal('null', None)
             self._expr(arg); self._emit(OP_THROW)
@@ -655,6 +672,77 @@ class CodeGenPyro:
         else:
             raise CodeGenPyroError(
                 f"'{type(n).__name__}' not supported in the pyro backend (use --backend go).")
+
+    def _foreign_block(self, n: ForeignBlock):
+        """Phase 18 — Execute bridged foreign blocks (>Python, >Node, >Shell)
+        directly on the Pyro VM via native 80 (`polyglot_exec`), passing any
+        `<k = v>` structure parameters as JSON in `CRYO_INPUT` / stdin."""
+        lang = n.lang.strip().lower()
+        if lang not in _BRIDGED_FOREIGN_LANGS:
+            raise CodeGenPyroError(
+                f"foreign block '>{n.lang}(...)' is not supported in the pyro backend "
+                f"(use --backend {lang} or bridged languages: python, node, shell).")
+        # Build input JSON from optional <k = v> bindings
+        if n.params:
+            pairs = [(Literal('string', k), Identifier(v)) for k, v in n.params]
+            in_expr = CallExpr('json_encode', [MapLiteral(pairs)], line=getattr(n, 'line', 0))
+        else:
+            in_expr = Literal('string', '{}')
+        # Call polyglot_exec(lang, code, input_json), store into temp local,
+        # print stdout (if any) and throw on non-zero exit.
+        tmp = f"__pg_{len(self._cur.locals)}"
+        slot = self._slot(tmp)
+        self._expr(CallExpr('polyglot_exec', [
+            Literal('string', lang),
+            Literal('string', n.code),
+            in_expr,
+        ], line=getattr(n, 'line', 0)))
+        self._emit(OP_STORE, slot)
+        # if (!res["ok"]) { throw("[Polyglot Error] " + res["stderr"]); }
+        l_ok = self._new_label()
+        self._emit(OP_LOAD, slot)
+        self._emit_const('ok')
+        self._emit(OP_INDEX)
+        self._emit(OP_JMPT, l_ok)
+        self._emit_const(f"[Polyglot {lang}] ")
+        self._emit(OP_LOAD, slot)
+        self._emit_const('stderr')
+        self._emit(OP_INDEX)
+        self._emit(OP_ADD)
+        self._emit(OP_THROW)
+        self._place(l_ok)
+        # if (len(res["stdout"]) > 0) { print(trim_trailing_nl); }
+        out_slot = self._slot(f"__pg_out_{len(self._cur.locals)}")
+        self._emit(OP_LOAD, slot)
+        self._emit_const('stdout')
+        self._emit(OP_INDEX)
+        self._emit(OP_STORE, out_slot)
+        l_done = self._new_label()
+        self._emit(OP_LOAD, out_slot)
+        self._emit(OP_LEN)
+        self._emit_const(0)
+        self._emit(OP_GT)
+        self._emit(OP_JMPF, l_done)
+        # strip a single trailing '\n' (or '\r\n') before OP_PRINT adds '\n'
+        self._expr(CallExpr('replace', [Identifier(f"__pg_out_{out_slot}" if False else [k for k, v in self._cur.locals.items() if v == out_slot][0]), Literal('string', '\r\n'), Literal('string', '\n')]))
+        self._emit(OP_STORE, out_slot)
+        l_nstrip = self._new_label()
+        self._emit(OP_LOAD, out_slot)
+        self._emit_const('\n')
+        self._emit(OP_NATIVE, (36, 2))  # ends_with
+        self._emit(OP_JMPF, l_nstrip)
+        self._emit(OP_LOAD, out_slot)
+        self._emit_const(0)
+        self._emit(OP_LOAD, out_slot)
+        self._emit(OP_LEN)
+        self._emit_const(1)
+        self._emit(OP_SUB)
+        self._emit(OP_NATIVE, (18, 3))  # substr
+        self._emit(OP_STORE, out_slot)
+        self._place(l_nstrip)
+        self._emit(OP_LOAD, out_slot)
+        self._emit(OP_PRINT)
+        self._place(l_done)
 
     def _try_is_optional(self, operand) -> bool:
         """Whether `operand?` works on an optional `T?` rather than a Result.

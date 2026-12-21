@@ -268,6 +268,7 @@ class TypeEnv:
                        'pyro_read': 'string', 'pyro_write_file': 'bool',
                        'append_file': 'bool', 'sha256': 'string', 'hmac_sha256': 'string', 'random_token': 'string', 'typeof': 'string', 'byte_len': 'int',
                        'read_bytes': 'int[]', 'self_exe': 'string', 'run_pyro': 'int',
+                       'pyro_run_capture': 'map<string,any>', 'pyro_call': 'map<string,any>', 'polyglot_exec': 'map<string,any>',
                        'pyro_open': 'bool',
                        'sign': 'int', 'gcd': 'int', 'hypot': 'number',
                        'upper': 'string', 'lower': 'string', 'trim': 'string',
@@ -1184,6 +1185,45 @@ class CodeGenGo:
                   "\tp, err := os.Executable()",
                   '\tif err != nil { return "" }',
                   "\treturn p", "}", ""]
+        if 'polyglot' in self._helpers:
+            self._imports.update(('os', 'os/exec', 'bytes', 'strings', 'runtime', 'time'))
+            H += ["func cryoPolyglotExec(lang, code, inputJSON string) map[string]any {",
+                  '\tcryoSandboxGuard("polyglot_exec()")',
+                  "\tt0 := time.Now()",
+                  "\tl := strings.ToLower(strings.TrimSpace(lang))",
+                  '\text := ""',
+                  '\tswitch l {',
+                  '\tcase "python", "py": ext = ".py"',
+                  '\tcase "node", "js", "javascript": ext = ".js"',
+                  '\tcase "go": ext = ".go"',
+                  '\tcase "shell", "sh", "powershell", "bash":',
+                  '\t\tif runtime.GOOS == "windows" { ext = ".ps1" } else { ext = ".sh" }',
+                  '\tdefault:',
+                  '\t\treturn map[string]any{"ok": false, "exit_code": int64(1), "stdout": "", "stderr": "unsupported polyglot language: " + lang, "duration_ms": time.Since(t0).Milliseconds()}',
+                  "\t}",
+                  '\ttmp, err := os.CreateTemp("", "cryo_pg_*"+ext)',
+                  '\tif err != nil { return map[string]any{"ok": false, "exit_code": int64(1), "stdout": "", "stderr": err.Error(), "duration_ms": time.Since(t0).Milliseconds()} }',
+                  "\ttmpPath := tmp.Name()",
+                  "\t_, _ = tmp.WriteString(code); _ = tmp.Close()",
+                  "\tdefer os.Remove(tmpPath)",
+                  "\tvar cmd *exec.Cmd",
+                  '\tswitch l {',
+                  '\tcase "python", "py":',
+                  '\t\tpy := "python3"; if _, e := exec.LookPath(py); e != nil { py = "python" }',
+                  "\t\tcmd = exec.Command(py, tmpPath)",
+                  '\tcase "node", "js", "javascript": cmd = exec.Command("node", tmpPath)',
+                  '\tcase "go": cmd = exec.Command("go", "run", tmpPath)',
+                  "\tdefault:",
+                  '\t\tif runtime.GOOS == "windows" { cmd = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", tmpPath) } else { cmd = exec.Command("sh", tmpPath) }',
+                  "\t}",
+                  "\tvar outB, errB bytes.Buffer",
+                  "\tcmd.Stdout = &outB; cmd.Stderr = &errB; cmd.Stdin = strings.NewReader(inputJSON)",
+                  '\tcmd.Env = append(os.Environ(), "CRYO_INPUT="+inputJSON, "PYTHONIOENCODING=utf-8")',
+                  "\trerr := cmd.Run()",
+                  "\tvar ec int64 = 0",
+                  "\tif rerr != nil { if ee, ok := rerr.(*exec.ExitError); ok { ec = int64(ee.ExitCode()) } else { ec = 1; if errB.Len() == 0 { errB.WriteString(rerr.Error()) } } }",
+                  '\treturn map[string]any{"ok": ec == 0, "exit_code": ec, "stdout": outB.String(), "stderr": errB.String(), "duration_ms": time.Since(t0).Milliseconds()}',
+                  "}", ""]
         if 'llm' in self._helpers:
             self._imports.update(('os', 'net/http', 'io', 'encoding/json', 'bytes', 'fmt', 'time', 'strings'))
             self._imports.add('strconv')
@@ -3272,6 +3312,13 @@ class CodeGenGo:
             return "cryoSelfExe()"
         if c == 'run_pyro':
             raise CodeGenGoError("run_pyro() requires the Pyro VM; use --backend pyro.")
+        if c == 'pyro_run_capture':
+            raise CodeGenGoError("pyro_run_capture() requires the Pyro VM; use --backend pyro.")
+        if c == 'pyro_call':
+            raise CodeGenGoError("pyro_call() requires the Pyro VM; use --backend pyro.")
+        if c == 'polyglot_exec' and len(a) == 3:
+            self._helpers.update(('polyglot', 'sandbox'))
+            return f"cryoPolyglotExec({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])})"
         # ── Phase 3: Native LLM ──
         if c == 'schema_of' and len(a) == 1 and isinstance(a[0], Identifier):
             return self._json_schema(a[0].name)

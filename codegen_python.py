@@ -648,6 +648,49 @@ def _cryo_read_bytes(p):
         return []
 
 
+def _cryo_polyglot_exec(lang, code, input_json):
+    _cryo_sandbox_guard("polyglot_exec()")
+    import shutil as _shutil
+    t0 = _time.monotonic()
+    ll = str(lang).strip().lower()
+    is_win = (_os.name == 'nt')
+    ext_map = {
+        'python': '.py', 'py': '.py',
+        'node': '.js', 'js': '.js', 'javascript': '.js',
+        'go': '.go',
+        'shell': '.ps1' if is_win else '.sh',
+        'sh': '.ps1' if is_win else '.sh',
+        'powershell': '.ps1', 'bash': '.sh',
+    }
+    ext = ext_map.get(ll)
+    if not ext:
+        return {'ok': False, 'exit_code': 1, 'stdout': '', 'stderr': f'unsupported polyglot language: {lang}', 'duration_ms': int((_time.monotonic() - t0) * 1000)}
+    fd, tmp = _tempfile.mkstemp(prefix='cryo_pg_', suffix=ext)
+    try:
+        with _os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
+            f.write(str(code))
+        if ext == '.py':
+            cmd = [_sys.executable, tmp]
+        elif ext == '.js':
+            cmd = ['node', tmp]
+        elif ext == '.go':
+            cmd = ['go', 'run', tmp]
+        else:
+            cmd = ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', tmp] if is_win else ['sh', tmp]
+        env = dict(_os.environ)
+        env['CRYO_INPUT'] = str(input_json)
+        env['PYTHONIOENCODING'] = 'utf-8'
+        r = _subprocess.run(cmd, input=str(input_json), capture_output=True, text=True, errors='replace', env=env)
+        return {'ok': r.returncode == 0, 'exit_code': int(r.returncode), 'stdout': r.stdout or '', 'stderr': r.stderr or '', 'duration_ms': int((_time.monotonic() - t0) * 1000)}
+    except Exception as e:
+        return {'ok': False, 'exit_code': 1, 'stdout': '', 'stderr': str(e), 'duration_ms': int((_time.monotonic() - t0) * 1000)}
+    finally:
+        try:
+            _os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def _cryo_list_dir(p):
     _cryo_sandbox_guard("list_dir()")
     try:
@@ -1482,6 +1525,12 @@ class CodeGenPython:
         if name == 'self_exe': return "_sys.executable"
         if name == 'run_pyro':
             raise CodeGenPythonError("run_pyro() requires the Pyro VM; use --backend pyro.")
+        if name == 'pyro_run_capture':
+            raise CodeGenPythonError("pyro_run_capture() requires the Pyro VM; use --backend pyro.")
+        if name == 'pyro_call':
+            raise CodeGenPythonError("pyro_call() requires the Pyro VM; use --backend pyro.")
+        if name == 'polyglot_exec':
+            return f"_cryo_polyglot_exec({A(0)}, {A(1)}, {A(2)})"
         if name == 'file_exists': return f"_os.path.exists({A(0)})"
         if name == 'is_dir': return f"_os.path.isdir({A(0)})"
         if name == 'list_dir': return f"_cryo_list_dir({A(0)})"
