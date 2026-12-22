@@ -308,6 +308,9 @@ class TypeEnv:
                     and 'concat' not in self._fns):
                 ts = [self.infer(x) for x in node.args]
                 return next((t for t in ts if t.endswith('[]')), ts[0])
+            if node.callee == '__cryo_map_merge' and len(node.args) == 2:
+                ts = [self.infer(x) for x in node.args]
+                return next((t for t in ts if is_map(t)), 'map<string,any>')
             if node.callee in ('abs', 'clamp', 'min', 'max', 'sort', 'reverse',
                                'slice') and node.args:
                 return self.infer(node.args[0])
@@ -1200,6 +1203,46 @@ class CodeGenGo:
                   "\tcase string: n, _ := strconv.ParseInt(x, 10, 64); return n",
                   "\tdefault: return 0",
                   "\t}", "}", ""]
+        if 'retry' in self._helpers:
+            self._imports.add('fmt')
+            H += [
+                "func cryoRetry[T any](attempts int64, fn func() T) T {",
+                "\tmaxTry := attempts; if maxTry < 1 { maxTry = 1 }",
+                "\tvar zero T; var lastErr any",
+                "\tfor i := int64(0); i < maxTry; i++ {",
+                "\t\tvar res T; failed := false",
+                "\t\tfunc() {",
+                "\t\t\tdefer func() { if r := recover(); r != nil { failed = true; lastErr = r } }()",
+                "\t\t\tres = fn()",
+                "\t\t}()",
+                "\t\tif !failed { return res }",
+                "\t}",
+                "\tpanic(fmt.Sprint(lastErr))",
+                "\treturn zero",
+                "}",
+                "func cryoRetryVoid(attempts int64, fn func()) {",
+                "\tmaxTry := attempts; if maxTry < 1 { maxTry = 1 }",
+                "\tvar lastErr any",
+                "\tfor i := int64(0); i < maxTry; i++ {",
+                "\t\tfailed := false",
+                "\t\tfunc() {",
+                "\t\t\tdefer func() { if r := recover(); r != nil { failed = true; lastErr = r } }()",
+                "\t\t\tfn()",
+                "\t\t}()",
+                "\t\tif !failed { return }",
+                "\t}",
+                "\tpanic(fmt.Sprint(lastErr))",
+                "}", "",
+            ]
+        if 'mapmerge' in self._helpers:
+            H += [
+                "func cryoMapMerge[K comparable, V any](a, b map[K]V) map[K]V {",
+                "\tout := make(map[K]V, len(a)+len(b))",
+                "\tfor k, v := range a { out[k] = v }",
+                "\tfor k, v := range b { out[k] = v }",
+                "\treturn out",
+                "}", "",
+            ]
         if 'threads' in self._helpers:
             self._imports.update(('sync', 'sync/atomic', 'fmt'))
             H += [
@@ -2210,9 +2253,13 @@ class CodeGenGo:
         `name := value` is a statement and illegal there, and the `_ = name`
         unused-guard is a statement too (package-level vars may go unused).
         """
-        self.te.set(n.name, n.var_type)
-        gt = go_type(n.var_type)
         vt = n.var_type
+        if vt == 'any' and n.name.startswith('__sdst_') and n.value is not None:
+            inf = self.te.infer(n.value)
+            if inf not in ('unknown', 'any', 'null'):
+                vt = inf
+        self.te.set(n.name, vt)
+        gt = go_type(vt)
         name = gid(n.name)
 
         # Go runs package-level initialisers at package init, BEFORE main().
@@ -2289,9 +2336,11 @@ class CodeGenGo:
             self._emit(f"{gid(n.name)} = {okv}")
             return
         # _expr_typed, not _expr: the declared type of the target is what makes
-        # an `any` on the right assertable (11.31).
-        self._emit(f"{'*' + gid(n.name) if n.name in self._cur_mut_arr_params else gid(n.name)} = "
-                   f"{self._expr_typed(n.value, self.te.get(n.name))}")
+        # an `any` on the right assertable (11.31). Optionals T? wrap non-null
+        # base values into pointers via _to_optional.
+        vt = self.te.get(n.name)
+        rhs = self._to_optional(n.value, vt) if is_optional(vt) else self._expr_typed(n.value, vt)
+        self._emit(f"{'*' + gid(n.name) if n.name in self._cur_mut_arr_params else gid(n.name)} = {rhs}")
 
     def _index_assign(self, n: IndexAssignment):
         # 12.13 — same as the read path; maps are left alone, since assigning a
@@ -2307,7 +2356,8 @@ class CodeGenGo:
         ot = self.te.infer(n.obj)
         base = ot[:-1] if ot.endswith('?') else ot
         ft = self.te.struct_field(base, n.field)
-        self._emit(f"{self._expr(n.obj)}.{go_field(n.field)} = {self._expr_typed(n.value, ft)}")
+        rhs = self._to_optional(n.value, ft) if is_optional(ft) else self._expr_typed(n.value, ft)
+        self._emit(f"{self._expr(n.obj)}.{go_field(n.field)} = {rhs}")
 
     def _compound(self, n: CompoundAssignment):
         self._emit(f"{gid(n.name)} {n.op} {self._expr(n.value)}")
@@ -3083,6 +3133,20 @@ class CodeGenGo:
         if c == '__cryo_with_lock' and len(a) == 2:
             self._helpers.add('threads')
             return f"cryoWithLock({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == '__cryo_retry' and len(a) == 2:
+            self._helpers.add('retry')
+            is_void = (isinstance(a[1], Lambda)
+                       and (a[1].return_type or self._lambda_ret(a[1])) in ('void', 'unknown', 'null', None))
+            fn_name = 'cryoRetryVoid' if is_void else 'cryoRetry'
+            return f"{fn_name}({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == '__cryo_map_merge' and len(a) == 2:
+            self._helpers.add('mapmerge')
+            t0 = self.te.infer(a[0])
+            t1 = self.te.infer(a[1])
+            mt = t0 if is_map(t0) else (t1 if is_map(t1) else None)
+            e0 = self._map_literal(a[0], mt) if (isinstance(a[0], MapLiteral) and mt) else self._expr(a[0])
+            e1 = self._map_literal(a[1], mt) if (isinstance(a[1], MapLiteral) and mt) else self._expr(a[1])
+            return f"cryoMapMerge({e0}, {e1})"
         # user-defined functions shadow stdlib builtins (print/len/has/keys stay reserved)
         if c in self.te._fns and c not in ('print', 'len', 'has', 'keys'):
             # 11.33 — the mangled spelling of an enum constructor. Both `Ok` and
@@ -3451,9 +3515,6 @@ class CodeGenGo:
         if c == 'mutex_unlock' and len(a) == 1:
             self._helpers.add('threads')
             return f"cryoMutexUnlock({self._expr(a[0])})"
-        if c == '__cryo_with_lock' and len(a) == 2:
-            self._helpers.add('threads')
-            return f"cryoWithLock({self._expr(a[0])}, {self._expr(a[1])})"
         if c == 'atomic_new' and len(a) == 1:
             self._helpers.add('threads')
             return f"cryoAtomicNew({self._expr(a[0])})"

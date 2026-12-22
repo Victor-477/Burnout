@@ -20,6 +20,7 @@
 # ============================================================
 import hashlib
 import hmac
+import re
 import struct
 from ast_nodes import *
 from typing import Dict, List, Optional, Set
@@ -284,6 +285,7 @@ class CodeGenPyro:
         self._toplevel_vars: Set[int] = set()   # id() of the top-level VarDecl nodes
         # 11.12 — declared permissions, serialised into the artifact
         self._perms: Dict[str, list] = {}
+        self._foreign_libs: Dict[str, List[str]] = {}
         self._ntmp = 0
         self._cur_line = 0            # last marked line (avoids repeated markers)
         self._ret_types: Dict[str, Optional[str]] = {}
@@ -390,7 +392,13 @@ class CodeGenPyro:
                 # compiler has already refused any undeclared capability.
                 for k, vals in n.grants.items():
                     self._perms.setdefault(k, []).extend(vals)
-            elif isinstance(n, (Import, Library)):
+            elif isinstance(n, Library):
+                lg = (n.lang or '').strip().lower()
+                if lg in ('node', 'js', 'javascript'):
+                    self._foreign_libs.setdefault('node', []).append(n.name.strip())
+                elif lg in ('python', 'py'):
+                    self._foreign_libs.setdefault('python', []).append(n.name.strip())
+            elif isinstance(n, Import):
                 pass
             elif isinstance(n, ForeignBlock):
                 if n.lang.strip().lower() in _BRIDGED_FOREIGN_LANGS:
@@ -699,19 +707,65 @@ class CodeGenPyro:
             raise CodeGenPyroError(
                 f"foreign block '>{n.lang}(...)' is not supported in the pyro backend "
                 f"(use --backend {lang} or bridged languages: python, node, shell).")
-        # Build input JSON from optional <k = v> bindings
+        # Build preamble for declared foreign `library >node/python pkg<`
+        # and auto-marshal in-scope Cryo variables referenced directly when
+        # no explicit `<k = v>` bindings are provided.
+        preamble = []
+        lib_names = set()
+        if lang in ('node', 'js', 'javascript'):
+            for lib in self._foreign_libs.get('node', []):
+                ident = re.sub(r'[^A-Za-z0-9_$]', '_', lib.split('/')[-1])
+                lib_names.add(ident)
+                preamble.append(f'const {ident} = require("{lib}");')
+        elif lang in ('python', 'py'):
+            for lib in self._foreign_libs.get('python', []):
+                ident = lib.split('.')[0]
+                lib_names.add(ident)
+                preamble.append(f'import {lib}')
+
+        # Build input JSON from optional <k = v> bindings (or auto-captured vars)
         if n.params:
             pairs = [(Literal('string', k), Identifier(v)) for k, v in n.params]
             in_expr = CallExpr('json_encode', [MapLiteral(pairs)], line=getattr(n, 'line', 0))
         else:
-            in_expr = Literal('string', '{}')
+            auto_vars = []
+            if lang in ('node', 'js', 'javascript', 'python', 'py'):
+                stripped = re.sub(
+                    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`',
+                    ' ', n.code)
+                seen = set()
+                for vname in list(self._cur.locals.keys()) + list(self._globals.keys()):
+                    if vname in seen or vname.startswith('__') or vname in lib_names:
+                        continue
+                    seen.add(vname)
+                    if not re.search(rf'(?<![.\w$]){re.escape(vname)}(?![\w$])', stripped):
+                        continue
+                    if lang in ('node', 'js', 'javascript') and re.search(
+                            rf'\b(?:const|let|var|function)\s+{re.escape(vname)}\b', stripped):
+                        continue
+                    auto_vars.append(vname)
+            if auto_vars:
+                pairs = [(Literal('string', v), Identifier(v)) for v in auto_vars]
+                in_expr = CallExpr('json_encode', [MapLiteral(pairs)], line=getattr(n, 'line', 0))
+                if lang in ('node', 'js', 'javascript'):
+                    preamble.append('const __cryo_in = JSON.parse(process.env.CRYO_INPUT || "{}");')
+                    for v in auto_vars:
+                        preamble.append(f'const {v} = __cryo_in["{v}"];')
+                else:
+                    preamble.append('import json as _cj, os as _co')
+                    preamble.append('_cryo_in = _cj.loads(_co.environ.get("CRYO_INPUT", "{}"))')
+                    for v in auto_vars:
+                        preamble.append(f'{v} = _cryo_in["{v}"]')
+            else:
+                in_expr = Literal('string', '{}')
+        code_str = ('\n'.join(preamble) + '\n' + n.code) if preamble else n.code
         # Call polyglot_exec(lang, code, input_json), store into temp local,
         # print stdout (if any) and throw on non-zero exit.
         tmp = f"__pg_{len(self._cur.locals)}"
         slot = self._slot(tmp)
         self._expr(CallExpr('polyglot_exec', [
             Literal('string', lang),
-            Literal('string', n.code),
+            Literal('string', code_str),
             in_expr,
         ], line=getattr(n, 'line', 0)))
         self._emit(OP_STORE, slot)
