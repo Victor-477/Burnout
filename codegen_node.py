@@ -111,6 +111,9 @@ class _Types:
         if isinstance(node, CallExpr):
             b = {'len': 'int', 'byte_len': 'int', 'read_bytes': 'int[]', 'self_exe': 'string',
                  'polyglot_exec': 'map<string,any>', 'cpu_count': 'int',
+                 'sin': 'number', 'cos': 'number', 'tan': 'number', 'atan2': 'number', 'exp': 'number', 'log': 'number',
+                 'monotonic_us': 'int', 'fbuf_new': 'int', 'fbuf_get': 'number', 'fbuf_len': 'int',
+                 'surf_new': 'int', 'surf_get': 'int', 'surf_save_bmp': 'bool',
                  'to_int': 'int', 'to_string': 'string',
                  'to_number': 'number', 'sqrt': 'number', 'pow': 'number',
                  'abs': 'number', 'floor': 'number', 'ceil': 'number',
@@ -272,6 +275,83 @@ class CodeGenNode:
 
     def _helper_defs(self) -> List[str]:
         H: List[str] = []
+        if 'gfx' in self._helpers:
+            H += [
+                "let _cryoGfxId = 0n; const _cryoFBufs = new Map(); const _cryoSurfs = new Map();",
+                "function _cryo_fbuf_new(n) { const id = ++_cryoGfxId; _cryoFBufs.set(id, new Float64Array(Math.max(0, Number(n)))); return id; }",
+                "function _cryo_fbuf_get(h, i) { const b = _cryoFBufs.get(BigInt(h)); const ix = Number(i); return (b && ix >= 0 && ix < b.length) ? b[ix] : 0.0; }",
+                "function _cryo_fbuf_set(h, i, v) { const b = _cryoFBufs.get(BigInt(h)); const ix = Number(i); if (b && ix >= 0 && ix < b.length) b[ix] = Number(v); }",
+                "function _cryo_fbuf_len(h) { const b = _cryoFBufs.get(BigInt(h)); return BigInt(b ? b.length : 0); }",
+                "function _cryo_fbuf_free(h) { _cryoFBufs.delete(BigInt(h)); }",
+                "function _cryoBlendARGB(dst, src) {",
+                "  src = src >>> 0; dst = dst >>> 0;",
+                "  const sa = (src >>> 24) & 255; if (sa === 255) return src; if (sa === 0) return dst;",
+                "  const inv = 255 - sa;",
+                "  const sr = (src >>> 16) & 255, sg = (src >>> 8) & 255, sb = src & 255;",
+                "  const dr = (dst >>> 16) & 255, dg = (dst >>> 8) & 255, db = dst & 255, da = (dst >>> 24) & 255;",
+                "  const orr = ((sr * sa + dr * inv + 127) / 255) | 0;",
+                "  const og = ((sg * sa + dg * inv + 127) / 255) | 0;",
+                "  const ob = ((sb * sa + db * inv + 127) / 255) | 0;",
+                "  const oa = Math.min(255, sa + (((da * inv + 127) / 255) | 0));",
+                "  return (((oa << 24) | (orr << 16) | (og << 8) | ob) >>> 0);",
+                "}",
+                "function _cryo_surf_new(w, h) {",
+                "  w = Math.max(1, Number(w)); h = Math.max(1, Number(h));",
+                "  const n = w * h; const z = new Float32Array(n); z.fill(Infinity);",
+                "  const id = ++_cryoGfxId; _cryoSurfs.set(id, { w, h, pix: new Uint32Array(n), zbuf: z }); return id;",
+                "}",
+                "function _cryo_surf_clear(h, col) { const s = _cryoSurfs.get(BigInt(h)); if (!s) return; s.pix.fill(Number(BigInt(col) & 0xFFFFFFFFn) >>> 0); s.zbuf.fill(Infinity); }",
+                "function _cryo_surf_set(h, x, y, col) { const s = _cryoSurfs.get(BigInt(h)); if (!s) return; const xi = Number(x), yi = Number(y); if (xi >= 0 && yi >= 0 && xi < s.w && yi < s.h) { const i = yi * s.w + xi; s.pix[i] = _cryoBlendARGB(s.pix[i], Number(BigInt(col) & 0xFFFFFFFFn)); } }",
+                "function _cryo_surf_get(h, x, y) { const s = _cryoSurfs.get(BigInt(h)); if (!s) return 0n; const xi = Number(x), yi = Number(y); return (xi >= 0 && yi >= 0 && xi < s.w && yi < s.h) ? BigInt(s.pix[yi * s.w + xi]) : 0n; }",
+                "function _cryo_surf_rect(h, x, y, rw, rh, col) {",
+                "  const s = _cryoSurfs.get(BigInt(h)); if (!s) return;",
+                "  const x0 = Math.max(0, Number(x)), y0 = Math.max(0, Number(y)), x1 = Math.min(s.w, Number(x) + Number(rw)), y1 = Math.min(s.h, Number(y) + Number(rh));",
+                "  const c = Number(BigInt(col) & 0xFFFFFFFFn) >>> 0;",
+                "  for (let py = y0; py < y1; py++) { const b = py * s.w; for (let px = x0; px < x1; px++) s.pix[b + px] = _cryoBlendARGB(s.pix[b + px], c); }",
+                "}",
+                "function _cryo_surf_line(h, x0, y0, x1, y1, col) {",
+                "  const s = _cryoSurfs.get(BigInt(h)); if (!s) return;",
+                "  let ax = Number(x0), ay = Number(y0), bx = Number(x1), by = Number(y1);",
+                "  const dx = Math.abs(bx - ax), dy = Math.abs(by - ay), sx = ax < bx ? 1 : -1, sy = ay < by ? 1 : -1;",
+                "  let err = dx - dy; const c = Number(BigInt(col) & 0xFFFFFFFFn) >>> 0;",
+                "  while (true) { if (ax >= 0 && ay >= 0 && ax < s.w && ay < s.h) { const i = ay * s.w + ax; s.pix[i] = _cryoBlendARGB(s.pix[i], c); } if (ax === bx && ay === by) break; const e2 = err * 2; if (e2 > -dy) { err -= dy; ax += sx; } if (e2 < dx) { err += dx; ay += sy; } }",
+                "}",
+                "function _cryo_surf_circle(h, cx, cy, r, col) {",
+                "  const s = _cryoSurfs.get(BigInt(h)); if (!s) return; const cxn = Number(cx), cyn = Number(cy), rn = Number(r); if (rn < 0) return;",
+                "  const c = Number(BigInt(col) & 0xFFFFFFFFn) >>> 0;",
+                "  for (let py = Math.max(0, cyn - rn); py <= Math.min(s.h - 1, cyn + rn); py++) { const dy = py - cyn, rem = rn * rn - dy * dy; if (rem < 0) continue; const sp = Math.floor(Math.sqrt(rem)); const b = py * s.w; for (let px = Math.max(0, cxn - sp); px <= Math.min(s.w - 1, cxn + sp); px++) s.pix[b + px] = _cryoBlendARGB(s.pix[b + px], c); }",
+                "}",
+                "function _cryo_surf_tri(h, coords, col) {",
+                "  const s = _cryoSurfs.get(BigInt(h)); if (!s || !coords || coords.length < 6) return;",
+                "  const c = Number(BigInt(col) & 0xFFFFFFFFn) >>> 0; if (((c >>> 24) & 255) === 0) return;",
+                "  const useZ = coords.length >= 9;",
+                "  let x0 = Number(coords[0]), y0 = Number(coords[1]), z0 = useZ ? Number(coords[2]) : 0;",
+                "  let x1 = Number(coords[useZ ? 3 : 2]), y1 = Number(coords[useZ ? 4 : 3]), z1 = useZ ? Number(coords[5]) : 0;",
+                "  let x2 = Number(coords[useZ ? 6 : 4]), y2 = Number(coords[useZ ? 7 : 5]), z2 = useZ ? Number(coords[8]) : 0;",
+                "  let area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0); if (area === 0) return;",
+                "  if (area < 0) { [x1, x2] = [x2, x1]; [y1, y2] = [y2, y1]; [z1, z2] = [z2, z1]; area = -area; }",
+                "  const invA = 1.0 / area;",
+                "  const minX = Math.max(0, Math.floor(Math.min(x0, x1, x2))), maxX = Math.min(s.w - 1, Math.ceil(Math.max(x0, x1, x2)));",
+                "  const minY = Math.max(0, Math.floor(Math.min(y0, y1, y2))), maxY = Math.min(s.h - 1, Math.ceil(Math.max(y0, y1, y2)));",
+                "  for (let py = minY; py <= maxY; py++) { const fy = py + 0.5, b = py * s.w; for (let px = minX; px <= maxX; px++) { const fx = px + 0.5; const w0 = (x2 - x1) * (fy - y1) - (y2 - y1) * (fx - x1); const w1 = (x0 - x2) * (fy - y2) - (y0 - y2) * (fx - x2); const w2 = (x1 - x0) * (fy - y0) - (y1 - y0) * (fx - x0); if (w0 >= 0 && w1 >= 0 && w2 >= 0) { const i = b + px; if (useZ) { const z = (w0 * z0 + w1 * z1 + w2 * z2) * invA; if (z >= s.zbuf[i]) continue; s.zbuf[i] = z; } s.pix[i] = _cryoBlendARGB(s.pix[i], c); } } }",
+                "}",
+                "function _cryo_surf_blit(dstH, srcH, dx, dy) {",
+                "  const dst = _cryoSurfs.get(BigInt(dstH)), src = _cryoSurfs.get(BigInt(srcH)); if (!dst || !src) return;",
+                "  const dx0 = Number(dx), dy0 = Number(dy);",
+                "  for (let r = 0; r < src.h; r++) { const ty = dy0 + r; if (ty < 0 || ty >= dst.h) continue; for (let c = 0; c < src.w; c++) { const tx = dx0 + c; if (tx < 0 || tx >= dst.w) continue; const px = src.pix[r * src.w + c]; if ((px >>> 24) & 255) dst.pix[ty * dst.w + tx] = _cryoBlendARGB(dst.pix[ty * dst.w + tx], px); } }",
+                "}",
+                "function _cryo_surf_save_bmp(h, path) {",
+                "  cryoSandboxGuard('surf_save_bmp()');",
+                "  const s = _cryoSurfs.get(BigInt(h)); if (!s) return false;",
+                "  const w = s.w, hh = s.h, stride = (w * 3 + 3) & ~3, imgSz = stride * hh, fSz = 54 + imgSz;",
+                "  const buf = Buffer.alloc(fSz);",
+                "  buf[0] = 66; buf[1] = 77; buf.writeUInt32LE(fSz, 2); buf.writeUInt32LE(54, 10); buf.writeUInt32LE(40, 14);",
+                "  buf.writeUInt32LE(w, 18); buf.writeUInt32LE(hh, 22); buf.writeUInt16LE(1, 26); buf.writeUInt16LE(24, 28); buf.writeUInt32LE(imgSz, 34);",
+                "  for (let y = 0; y < hh; y++) { const sr = (hh - 1 - y) * w, dof = 54 + y * stride; for (let x = 0; x < w; x++) { const c = s.pix[sr + x]; buf[dof + x * 3] = c & 255; buf[dof + x * 3 + 1] = (c >>> 8) & 255; buf[dof + x * 3 + 2] = (c >>> 16) & 255; } }",
+                "  try { fs.writeFileSync(String(path), buf); return true; } catch (_) { return false; }",
+                "}",
+                "function _cryo_surf_free(h) { _cryoSurfs.delete(BigInt(h)); }",
+            ]
         if 'arith' in self._helpers:
             safe_flag = 'true' if self.safe else 'false'
             H += [
@@ -1191,6 +1271,12 @@ class CodeGenNode:
             return "BigInt(Date.now())"
         if c == 'monotonic_ms':
             return "BigInt(Math.floor(performance.now()))"
+        if c == 'monotonic_us':
+            return "(process.hrtime.bigint() / 1000n)"
+        if c in ('sin', 'cos', 'tan', 'exp', 'log') and len(a) == 1:
+            return f"Math.{c}(Number({A(0)}))"
+        if c == 'atan2' and len(a) == 2:
+            return f"Math.atan2(Number({A(0)}), Number({A(1)}))"
         if c == 'random':
             self._helpers.add('prng'); return "cryoRandom()"
         if c == 'random_int' and len(a) == 2:
@@ -1331,6 +1417,14 @@ class CodeGenNode:
                  'chan_try_recv', 'chan_close', 'mutex_new', 'mutex_lock', 'mutex_unlock',
                  'atomic_new', 'atomic_load', 'atomic_store', 'atomic_add', 'atomic_cas'):
             raise CodeGenNodeError(f"multi-threading '{c}()' is not supported in the node backend; use --backend pyro or go.")
+        if c in ('fbuf_new', 'fbuf_get', 'fbuf_set', 'fbuf_len', 'fbuf_free',
+                 'surf_new', 'surf_clear', 'surf_set', 'surf_get', 'surf_rect',
+                 'surf_line', 'surf_circle', 'surf_tri', 'surf_blit', 'surf_save_bmp', 'surf_free'):
+            self._helpers.add('gfx')
+            if c == 'surf_save_bmp':
+                self._require('fs')
+                self._helpers.add('sandbox')
+            return f"_cryo_{c}({', '.join(A(i) for i in range(len(a)))})"
         if c == 'polyglot_exec' and len(a) == 3:
             self._helpers.add('sandbox')
             return (

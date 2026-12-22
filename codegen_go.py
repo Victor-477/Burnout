@@ -273,6 +273,10 @@ class TypeEnv:
                        'chan_new': 'int', 'chan_send': 'bool', 'chan_recv': 'any', 'chan_try_recv': 'map<string,any>',
                        'mutex_new': 'int',
                        'atomic_new': 'int', 'atomic_load': 'int', 'atomic_add': 'int', 'atomic_cas': 'bool',
+                       'sin': 'number', 'cos': 'number', 'tan': 'number', 'atan2': 'number', 'exp': 'number', 'log': 'number',
+                       'monotonic_us': 'int',
+                       'fbuf_new': 'int', 'fbuf_get': 'number', 'fbuf_len': 'int',
+                       'surf_new': 'int', 'surf_get': 'int', 'surf_save_bmp': 'bool',
                        'pyro_open': 'bool',
                        'sign': 'int', 'gcd': 'int', 'hypot': 'number',
                        'upper': 'string', 'lower': 'string', 'trim': 'string',
@@ -514,7 +518,7 @@ class CodeGenGo:
         # Emitted whenever a sensitive builtin is used, so that
         # PYRO_SANDBOX=1 works even without --sandbox; the "baked" value
         # reflects the compilation flag (only tightens, never loosens).
-        if 'sandbox' in self._helpers:
+        if 'sandbox' in self._helpers or 'gfx' in self._helpers:
             self._imports.update(('os', 'fmt'))
             baked = 'true' if self._sandbox else 'false'
             H += [f'var cryoSandbox = {baked} || os.Getenv("PYRO_SANDBOX") == "1"',
@@ -1249,7 +1253,7 @@ class CodeGenGo:
                 "type cryoThreadRec struct { done chan struct{}; res any; errMsg string }",
                 "type cryoChanRec struct { ch chan any; mu sync.Mutex; closed bool }",
                 "var cryoSyncId atomic.Int64",
-                "var cryoSyncMu sync.Mutex",
+                "var cryoSyncMu sync.RWMutex",
                 "var cryoThreads = map[int64]*cryoThreadRec{}",
                 "var cryoChans = map[int64]*cryoChanRec{}",
                 "var cryoMutexes = map[int64]*sync.Mutex{}",
@@ -1268,9 +1272,11 @@ class CodeGenGo:
                 "\treturn id",
                 "}",
                 "func cryoThreadJoin(id int64) any {",
-                "\tcryoSyncMu.Lock(); th, ok := cryoThreads[id]; cryoSyncMu.Unlock()",
+                "\tcryoSyncMu.RLock(); th, ok := cryoThreads[id]; cryoSyncMu.RUnlock()",
                 '\tif !ok { panic(fmt.Sprintf("[Cryo Concurrency] invalid thread handle %d", id)) }',
                 "\t<-th.done",
+                "\tcryoSyncMu.RLock(); tooMany := len(cryoThreads) > 4096; cryoSyncMu.RUnlock()",
+                "\tif tooMany { cryoSyncMu.Lock(); cutoff := id - 1024; for k, v := range cryoThreads { if k < cutoff { select { case <-v.done: delete(cryoThreads, k); default: } } }; cryoSyncMu.Unlock() }",
                 '\tif th.errMsg != "" { panic(th.errMsg) }',
                 "\treturn th.res",
                 "}",
@@ -1281,19 +1287,19 @@ class CodeGenGo:
                 "\treturn id",
                 "}",
                 "func cryoChanSend(id int64, v any) (sent bool) {",
-                "\tcryoSyncMu.Lock(); ch, ok := cryoChans[id]; cryoSyncMu.Unlock()",
+                "\tcryoSyncMu.RLock(); ch, ok := cryoChans[id]; cryoSyncMu.RUnlock()",
                 "\tif !ok { return false }",
                 "\tch.mu.Lock(); if ch.closed { ch.mu.Unlock(); return false }; ch.mu.Unlock()",
                 "\tdefer func() { if recover() != nil { sent = false } }()",
                 "\tch.ch <- v; return true",
                 "}",
                 "func cryoChanRecv(id int64) any {",
-                "\tcryoSyncMu.Lock(); ch, ok := cryoChans[id]; cryoSyncMu.Unlock()",
+                "\tcryoSyncMu.RLock(); ch, ok := cryoChans[id]; cryoSyncMu.RUnlock()",
                 "\tif !ok { return nil }",
                 "\tv, open := <-ch.ch; if !open { return nil }; return v",
                 "}",
                 "func cryoChanTryRecv(id int64) map[string]any {",
-                "\tcryoSyncMu.Lock(); ch, ok := cryoChans[id]; cryoSyncMu.Unlock()",
+                "\tcryoSyncMu.RLock(); ch, ok := cryoChans[id]; cryoSyncMu.RUnlock()",
                 '\tif !ok { return map[string]any{"ok": false, "value": nil, "closed": true} }',
                 "\tselect {",
                 "\tcase v, open := <-ch.ch:",
@@ -1304,19 +1310,134 @@ class CodeGenGo:
                 "\t}",
                 "}",
                 "func cryoChanClose(id int64) {",
-                "\tcryoSyncMu.Lock(); ch, ok := cryoChans[id]; cryoSyncMu.Unlock()",
+                "\tcryoSyncMu.RLock(); ch, ok := cryoChans[id]; cryoSyncMu.RUnlock()",
                 "\tif !ok { return }",
                 "\tch.mu.Lock(); if !ch.closed { ch.closed = true; close(ch.ch) }; ch.mu.Unlock()",
                 "}",
                 "func cryoMutexNew() int64 { id := cryoSyncId.Add(1); cryoSyncMu.Lock(); cryoMutexes[id] = &sync.Mutex{}; cryoSyncMu.Unlock(); return id }",
-                "func cryoMutexLock(id int64) { cryoSyncMu.Lock(); m, ok := cryoMutexes[id]; cryoSyncMu.Unlock(); if ok { m.Lock() } }",
-                "func cryoMutexUnlock(id int64) { cryoSyncMu.Lock(); m, ok := cryoMutexes[id]; cryoSyncMu.Unlock(); if ok { m.Unlock() } }",
+                "func cryoMutexLock(id int64) { cryoSyncMu.RLock(); m, ok := cryoMutexes[id]; cryoSyncMu.RUnlock(); if ok { m.Lock() } }",
+                "func cryoMutexUnlock(id int64) { cryoSyncMu.RLock(); m, ok := cryoMutexes[id]; cryoSyncMu.RUnlock(); if ok { m.Unlock() } }",
                 "func cryoWithLock[T any](id int64, fn func() T) T { cryoMutexLock(id); defer cryoMutexUnlock(id); return fn() }",
                 "func cryoAtomicNew(v int64) int64 { id := cryoSyncId.Add(1); a := &atomic.Int64{}; a.Store(v); cryoSyncMu.Lock(); cryoAtomics[id] = a; cryoSyncMu.Unlock(); return id }",
-                "func cryoAtomicLoad(id int64) int64 { cryoSyncMu.Lock(); a, ok := cryoAtomics[id]; cryoSyncMu.Unlock(); if !ok { return 0 }; return a.Load() }",
-                "func cryoAtomicStore(id, v int64) { cryoSyncMu.Lock(); a, ok := cryoAtomics[id]; cryoSyncMu.Unlock(); if ok { a.Store(v) } }",
-                "func cryoAtomicAdd(id, d int64) int64 { cryoSyncMu.Lock(); a, ok := cryoAtomics[id]; cryoSyncMu.Unlock(); if !ok { return 0 }; return a.Add(d) }",
-                "func cryoAtomicCAS(id, o, n int64) bool { cryoSyncMu.Lock(); a, ok := cryoAtomics[id]; cryoSyncMu.Unlock(); if !ok { return false }; return a.CompareAndSwap(o, n) }",
+                "func cryoAtomicLoad(id int64) int64 { cryoSyncMu.RLock(); a, ok := cryoAtomics[id]; cryoSyncMu.RUnlock(); if !ok { return 0 }; return a.Load() }",
+                "func cryoAtomicStore(id, v int64) { cryoSyncMu.RLock(); a, ok := cryoAtomics[id]; cryoSyncMu.RUnlock(); if ok { a.Store(v) } }",
+                "func cryoAtomicAdd(id, d int64) int64 { cryoSyncMu.RLock(); a, ok := cryoAtomics[id]; cryoSyncMu.RUnlock(); if !ok { return 0 }; return a.Add(d) }",
+                "func cryoAtomicCAS(id, o, n int64) bool { cryoSyncMu.RLock(); a, ok := cryoAtomics[id]; cryoSyncMu.RUnlock(); if !ok { return false }; return a.CompareAndSwap(o, n) }",
+                "",
+            ]
+        if 'anyidx' in self._helpers:
+            self._imports.add('fmt')
+            H += [
+                "func cryoIndexAny(v any, k any) any {",
+                "\tswitch a := v.(type) {",
+                "\tcase []any:",
+                "\t\tvar i int64; switch n := k.(type) { case int64: i = n; case int: i = int64(n) }",
+                "\t\tif i < 0 || int(i) >= len(a) { panic(fmt.Sprintf(\"[Cryo Security] IndexError: index %d out of bounds\", i)) }",
+                "\t\treturn a[i]",
+                "\tcase []int64:",
+                "\t\tvar i int64; switch n := k.(type) { case int64: i = n; case int: i = int64(n) }",
+                "\t\tif i < 0 || int(i) >= len(a) { panic(fmt.Sprintf(\"[Cryo Security] IndexError: index %d out of bounds\", i)) }",
+                "\t\treturn a[i]",
+                "\tcase []float64:",
+                "\t\tvar i int64; switch n := k.(type) { case int64: i = n; case int: i = int64(n) }",
+                "\t\tif i < 0 || int(i) >= len(a) { panic(fmt.Sprintf(\"[Cryo Security] IndexError: index %d out of bounds\", i)) }",
+                "\t\treturn a[i]",
+                "\tcase []string:",
+                "\t\tvar i int64; switch n := k.(type) { case int64: i = n; case int: i = int64(n) }",
+                "\t\tif i < 0 || int(i) >= len(a) { panic(fmt.Sprintf(\"[Cryo Security] IndexError: index %d out of bounds\", i)) }",
+                "\t\treturn a[i]",
+                "\tcase map[string]any:",
+                "\t\treturn a[fmt.Sprint(k)]",
+                "\tcase map[any]any:",
+                "\t\treturn a[k]",
+                "\t}",
+                "\treturn nil",
+                "}", "",
+            ]
+        if 'gfx' in self._helpers:
+            self._imports.update(('sync', 'sync/atomic', 'math', 'encoding/binary', 'os'))
+            self._helpers.add('sandbox')
+            H += [
+                "type cryoSurf struct { w, h int; pix []uint32; zbuf []float32 }",
+                "var cryoGfxId atomic.Int64",
+                "var cryoGfxMu sync.RWMutex",
+                "var cryoFBufs = map[int64][]float64{}",
+                "var cryoSurfs = map[int64]*cryoSurf{}",
+                "func cryoFBufNew(n int64) int64 { if n < 0 { n = 0 }; id := cryoGfxId.Add(1); cryoGfxMu.Lock(); cryoFBufs[id] = make([]float64, int(n)); cryoGfxMu.Unlock(); return id }",
+                "func cryoFBufGet(id, idx int64) float64 { cryoGfxMu.RLock(); b, ok := cryoFBufs[id]; cryoGfxMu.RUnlock(); if !ok || idx < 0 || int(idx) >= len(b) { return 0 }; return b[idx] }",
+                "func cryoFBufSet(id, idx int64, v float64) { cryoGfxMu.RLock(); b, ok := cryoFBufs[id]; cryoGfxMu.RUnlock(); if ok && idx >= 0 && int(idx) < len(b) { b[idx] = v } }",
+                "func cryoFBufLen(id int64) int64 { cryoGfxMu.RLock(); b, ok := cryoFBufs[id]; cryoGfxMu.RUnlock(); if !ok { return 0 }; return int64(len(b)) }",
+                "func cryoFBufFree(id int64) { cryoGfxMu.Lock(); delete(cryoFBufs, id); cryoGfxMu.Unlock() }",
+                "func cryoBlendARGB(dst, src uint32) uint32 {",
+                "\tsa := (src >> 24) & 0xFF; if sa == 255 { return src }; if sa == 0 { return dst }",
+                "\tinv := 255 - sa; sr, sg, sb := (src>>16)&0xFF, (src>>8)&0xFF, src&0xFF",
+                "\tdr, dg, db, da := (dst>>16)&0xFF, (dst>>8)&0xFF, dst&0xFF, (dst>>24)&0xFF",
+                "\torr := (sr*sa+dr*inv+127)/255; og := (sg*sa+dg*inv+127)/255; ob := (sb*sa+db*inv+127)/255",
+                "\toa := sa + (da*inv+127)/255; if oa > 255 { oa = 255 }",
+                "\treturn (oa<<24)|(orr<<16)|(og<<8)|ob",
+                "}",
+                "func cryoSurfNew(w, h int64) int64 {",
+                "\tif w < 1 { w = 1 }; if h < 1 { h = 1 }; n := int(w*h)",
+                "\tz := make([]float32, n); inf := float32(math.Inf(1)); for i := range z { z[i] = inf }",
+                "\tid := cryoGfxId.Add(1); cryoGfxMu.Lock(); cryoSurfs[id] = &cryoSurf{w: int(w), h: int(h), pix: make([]uint32, n), zbuf: z}; cryoGfxMu.Unlock(); return id",
+                "}",
+                "func cryoSurfGetObj(id int64) *cryoSurf { cryoGfxMu.RLock(); s := cryoSurfs[id]; cryoGfxMu.RUnlock(); return s }",
+                "func cryoSurfClear(id, col int64) { s := cryoSurfGetObj(id); if s == nil { return }; c := uint32(col); inf := float32(math.Inf(1)); for i := range s.pix { s.pix[i] = c; s.zbuf[i] = inf } }",
+                "func cryoSurfSet(id, x, y, col int64) { s := cryoSurfGetObj(id); if s == nil || x < 0 || y < 0 || int(x) >= s.w || int(y) >= s.h { return }; i := int(y)*s.w+int(x); s.pix[i] = cryoBlendARGB(s.pix[i], uint32(col)) }",
+                "func cryoSurfGet(id, x, y int64) int64 { s := cryoSurfGetObj(id); if s == nil || x < 0 || y < 0 || int(x) >= s.w || int(y) >= s.h { return 0 }; return int64(s.pix[int(y)*s.w+int(x)]) }",
+                "func cryoSurfRect(id, x, y, rw, rh, col int64) {",
+                "\ts := cryoSurfGetObj(id); if s == nil || rw <= 0 || rh <= 0 { return }",
+                "\tx0, y0, x1, y1 := int(x), int(y), int(x+rw), int(y+rh)",
+                "\tif x0 < 0 { x0 = 0 }; if y0 < 0 { y0 = 0 }; if x1 > s.w { x1 = s.w }; if y1 > s.h { y1 = s.h }",
+                "\tc := uint32(col); for py := y0; py < y1; py++ { b := py*s.w; for px := x0; px < x1; px++ { s.pix[b+px] = cryoBlendARGB(s.pix[b+px], c) } }",
+                "}",
+                "func cryoSurfLine(id, x0, y0, x1, y1, col int64) {",
+                "\ts := cryoSurfGetObj(id); if s == nil { return }; c := uint32(col)",
+                "\tdx := x1-x0; if dx < 0 { dx = -dx }; dy := y1-y0; if dy < 0 { dy = -dy }",
+                "\tsx := int64(1); if x0 > x1 { sx = -1 }; sy := int64(1); if y0 > y1 { sy = -1 }; err := dx-dy; x, y := x0, y0",
+                "\tfor { if x >= 0 && y >= 0 && int(x) < s.w && int(y) < s.h { i := int(y)*s.w+int(x); s.pix[i] = cryoBlendARGB(s.pix[i], c) }; if x == x1 && y == y1 { break }; e2 := err*2; if e2 > -dy { err -= dy; x += sx }; if e2 < dx { err += dx; y += sy } }",
+                "}",
+                "func cryoSurfCircle(id, cx, cy, r, col int64) {",
+                "\ts := cryoSurfGetObj(id); if s == nil || r < 0 { return }; c := uint32(col)",
+                "\ty0, y1 := int(cy-r), int(cy+r); if y0 < 0 { y0 = 0 }; if y1 >= s.h { y1 = s.h-1 }; r2 := r*r",
+                "\tfor py := y0; py <= y1; py++ { dy := int64(py)-cy; rem := r2-dy*dy; if rem < 0 { continue }; sp := int(math.Sqrt(float64(rem))); x0, x1 := int(cx)-sp, int(cx)+sp; if x0 < 0 { x0 = 0 }; if x1 >= s.w { x1 = s.w-1 }; b := py*s.w; for px := x0; px <= x1; px++ { s.pix[b+px] = cryoBlendARGB(s.pix[b+px], c) } }",
+                "}",
+                "func cryoSurfTri(id int64, coords any, col int64) {",
+                "\ts := cryoSurfGetObj(id); if s == nil { return }; c := uint32(col); if (c>>24)&0xFF == 0 { return }",
+                "\tvar a []float64",
+                "\tswitch v := coords.(type) {",
+                "\tcase []float64: a = v",
+                "\tcase []int64: a = make([]float64, len(v)); for i, x := range v { a[i] = float64(x) }",
+                "\tcase []any: a = make([]float64, len(v)); for i, x := range v { switch n := x.(type) { case float64: a[i] = n; case int64: a[i] = float64(n); case int: a[i] = float64(n) } }",
+                "\t}",
+                "\tif len(a) < 6 { return }; useZ := len(a) >= 9",
+                "\tvar x0, y0, z0, x1, y1, z1, x2, y2, z2 float64",
+                "\tif useZ { x0, y0, z0, x1, y1, z1, x2, y2, z2 = a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8] } else { x0, y0, x1, y1, x2, y2 = a[0], a[1], a[2], a[3], a[4], a[5] }",
+                "\tarea := (x1-x0)*(y2-y0)-(y1-y0)*(x2-x0); if area == 0 { return }",
+                "\tif area < 0 { x1, x2 = x2, x1; y1, y2 = y2, y1; z1, z2 = z2, z1; area = -area }; invA := 1.0/area",
+                "\tminX, maxX := int(math.Floor(math.Min(x0, math.Min(x1, x2)))), int(math.Ceil(math.Max(x0, math.Max(x1, x2))))",
+                "\tminY, maxY := int(math.Floor(math.Min(y0, math.Min(y1, y2)))), int(math.Ceil(math.Max(y0, math.Max(y1, y2))))",
+                "\tif minX < 0 { minX = 0 }; if minY < 0 { minY = 0 }; if maxX >= s.w { maxX = s.w-1 }; if maxY >= s.h { maxY = s.h-1 }",
+                "\tfor py := minY; py <= maxY; py++ { fy := float64(py)+0.5; b := py*s.w; for px := minX; px <= maxX; px++ { fx := float64(px)+0.5; w0 := (x2-x1)*(fy-y1)-(y2-y1)*(fx-x1); w1 := (x0-x2)*(fy-y2)-(y0-y2)*(fx-x2); w2 := (x1-x0)*(fy-y0)-(y1-y0)*(fx-x0); if w0 >= 0 && w1 >= 0 && w2 >= 0 { i := b+px; if useZ { z := float32((w0*z0+w1*z1+w2*z2)*invA); if z >= s.zbuf[i] { continue }; s.zbuf[i] = z }; s.pix[i] = cryoBlendARGB(s.pix[i], c) } } }",
+                "}",
+                "func cryoSurfBlit(dstID, srcID, dx, dy int64) {",
+                "\tdst, src := cryoSurfGetObj(dstID), cryoSurfGetObj(srcID); if dst == nil || src == nil { return }",
+                "\tsx0, sy0, dx0, dy0, cw, ch := 0, 0, int(dx), int(dy), src.w, src.h",
+                "\tif dx0 < 0 { sx0 = -dx0; cw += dx0; dx0 = 0 }; if dy0 < 0 { sy0 = -dy0; ch += dy0; dy0 = 0 }",
+                "\tif dx0+cw > dst.w { cw = dst.w-dx0 }; if dy0+ch > dst.h { ch = dst.h-dy0 }",
+                "\tfor r := 0; r < ch; r++ { sb, db := (sy0+r)*src.w+sx0, (dy0+r)*dst.w+dx0; for c := 0; c < cw; c++ { px := src.pix[sb+c]; if (px>>24) != 0 { dst.pix[db+c] = cryoBlendARGB(dst.pix[db+c], px) } } }",
+                "}",
+                "func cryoSurfSaveBMP(id int64, path string) bool {",
+                '\tcryoSandboxGuard("surf_save_bmp()")',
+                "\ts := cryoSurfGetObj(id); if s == nil { return false }",
+                "\tw, h := s.w, s.h; stride := (w*3+3)&^3; imgSz := stride*h; fSz := 54+imgSz; buf := make([]byte, fSz)",
+                "\tbuf[0], buf[1] = 'B', 'M'; binary.LittleEndian.PutUint32(buf[2:6], uint32(fSz)); binary.LittleEndian.PutUint32(buf[10:14], 54)",
+                "\tbinary.LittleEndian.PutUint32(buf[14:18], 40); binary.LittleEndian.PutUint32(buf[18:22], uint32(w)); binary.LittleEndian.PutUint32(buf[22:26], uint32(h))",
+                "\tbinary.LittleEndian.PutUint16(buf[26:28], 1); binary.LittleEndian.PutUint16(buf[28:30], 24); binary.LittleEndian.PutUint32(buf[34:38], uint32(imgSz))",
+                "\tfor y := 0; y < h; y++ { sr, dof := (h-1-y)*w, 54+y*stride; for x := 0; x < w; x++ { c := s.pix[sr+x]; buf[dof+x*3] = byte(c&0xFF); buf[dof+x*3+1] = byte((c>>8)&0xFF); buf[dof+x*3+2] = byte((c>>16)&0xFF) } }",
+                "\treturn os.WriteFile(path, buf, 0644) == nil",
+                "}",
+                "func cryoSurfFree(id int64) { cryoGfxMu.Lock(); delete(cryoSurfs, id); cryoGfxMu.Unlock() }",
                 "",
             ]
         if 'polyglot' in self._helpers:
@@ -2808,6 +2929,9 @@ class CodeGenGo:
             if self._safe_mode and ot.endswith('[]'):
                 self._helpers.add('index')
                 return f"cryoIndex({self._expr(node.obj)}, {self._expr(node.index)})"
+            if ot in ('any', 'unknown'):
+                self._helpers.add('anyidx')
+                return f"cryoIndexAny({self._expr(node.obj)}, {self._expr(node.index)})"
             return f"{self._expr(node.obj)}[{self._expr(node.index)}]"
 
         if isinstance(node, ArrayLiteral):
@@ -2860,7 +2984,9 @@ class CodeGenGo:
             self.te.set(pn, pt)
         rt = 'void'
         for s in node.body:
-            if isinstance(s, Return) and s.value is not None:
+            if isinstance(s, (VarDecl, ConstDecl)):
+                self.te.set(s.name, s.var_type)
+            elif isinstance(s, Return) and s.value is not None:
                 rt = self.te.infer(s.value)
                 break
         self.te.pop()
@@ -3530,6 +3656,49 @@ class CodeGenGo:
         if c == 'atomic_cas' and len(a) == 3:
             self._helpers.add('threads')
             return f"cryoAtomicCAS({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])})"
+        # ── Phase 21: game-engine math, shared typed buffers & native graphics ──
+        if c in ('sin', 'cos', 'tan', 'exp', 'log') and len(a) == 1:
+            self._imports.add('math')
+            fn_m = {'sin': 'Sin', 'cos': 'Cos', 'tan': 'Tan', 'exp': 'Exp', 'log': 'Log'}[c]
+            return f"math.{fn_m}(float64({self._expr(a[0])}))"
+        if c == 'atan2' and len(a) == 2:
+            self._imports.add('math')
+            return f"math.Atan2(float64({self._expr(a[0])}), float64({self._expr(a[1])}))"
+        if c == 'monotonic_us' and len(a) == 0:
+            self._helpers.add('monotime')
+            return "time.Since(cryoStartTime).Microseconds()"
+        if c == 'fbuf_new' and len(a) == 1:
+            self._helpers.add('gfx'); return f"cryoFBufNew({self._expr(a[0])})"
+        if c == 'fbuf_get' and len(a) == 2:
+            self._helpers.add('gfx'); return f"cryoFBufGet({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == 'fbuf_set' and len(a) == 3:
+            self._helpers.add('gfx'); return f"cryoFBufSet({self._expr(a[0])}, {self._expr(a[1])}, float64({self._expr(a[2])}))"
+        if c == 'fbuf_len' and len(a) == 1:
+            self._helpers.add('gfx'); return f"cryoFBufLen({self._expr(a[0])})"
+        if c == 'fbuf_free' and len(a) == 1:
+            self._helpers.add('gfx'); return f"cryoFBufFree({self._expr(a[0])})"
+        if c == 'surf_new' and len(a) == 2:
+            self._helpers.add('gfx'); return f"cryoSurfNew({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == 'surf_clear' and len(a) == 2:
+            self._helpers.add('gfx'); return f"cryoSurfClear({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == 'surf_set' and len(a) == 4:
+            self._helpers.add('gfx'); return f"cryoSurfSet({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])}, {self._expr(a[3])})"
+        if c == 'surf_get' and len(a) == 3:
+            self._helpers.add('gfx'); return f"cryoSurfGet({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])})"
+        if c == 'surf_rect' and len(a) == 6:
+            self._helpers.add('gfx'); return f"cryoSurfRect({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])}, {self._expr(a[3])}, {self._expr(a[4])}, {self._expr(a[5])})"
+        if c == 'surf_line' and len(a) == 6:
+            self._helpers.add('gfx'); return f"cryoSurfLine({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])}, {self._expr(a[3])}, {self._expr(a[4])}, {self._expr(a[5])})"
+        if c == 'surf_circle' and len(a) == 5:
+            self._helpers.add('gfx'); return f"cryoSurfCircle({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])}, {self._expr(a[3])}, {self._expr(a[4])})"
+        if c == 'surf_tri' and len(a) == 3:
+            self._helpers.add('gfx'); return f"cryoSurfTri({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])})"
+        if c == 'surf_blit' and len(a) == 4:
+            self._helpers.add('gfx'); return f"cryoSurfBlit({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])}, {self._expr(a[3])})"
+        if c == 'surf_save_bmp' and len(a) == 2:
+            self._helpers.add('gfx'); return f"cryoSurfSaveBMP({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == 'surf_free' and len(a) == 1:
+            self._helpers.add('gfx'); return f"cryoSurfFree({self._expr(a[0])})"
         # ── Phase 3: Native LLM ──
         if c == 'schema_of' and len(a) == 1 and isinstance(a[0], Identifier):
             return self._json_schema(a[0].name)
