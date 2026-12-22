@@ -278,7 +278,7 @@ class CodeGenNode:
         if 'gfx' in self._helpers:
             H += [
                 "let _cryoGfxId = 0n; const _cryoFBufs = new Map(); const _cryoSurfs = new Map();",
-                "function _cryo_fbuf_new(n) { const id = ++_cryoGfxId; _cryoFBufs.set(id, new Float64Array(Math.max(0, Number(n)))); return id; }",
+                "function _cryo_fbuf_new(n) { const sz = Math.max(0, Number(n)); if (sz > 16777216) throw '[Cryo Security] ResourceLimit: fbuf_new exceeds max elements (16777216)'; const id = ++_cryoGfxId; _cryoFBufs.set(id, new Float64Array(sz)); return id; }",
                 "function _cryo_fbuf_get(h, i) { const b = _cryoFBufs.get(BigInt(h)); const ix = Number(i); return (b && ix >= 0 && ix < b.length) ? b[ix] : 0.0; }",
                 "function _cryo_fbuf_set(h, i, v) { const b = _cryoFBufs.get(BigInt(h)); const ix = Number(i); if (b && ix >= 0 && ix < b.length) b[ix] = Number(v); }",
                 "function _cryo_fbuf_len(h) { const b = _cryoFBufs.get(BigInt(h)); return BigInt(b ? b.length : 0); }",
@@ -297,6 +297,7 @@ class CodeGenNode:
                 "}",
                 "function _cryo_surf_new(w, h) {",
                 "  w = Math.max(1, Number(w)); h = Math.max(1, Number(h));",
+                "  if (w > 8192 || h > 8192 || w * h > 16777216) throw '[Cryo Security] ResourceLimit: surf_new exceeds safe limit (8192x8192 / 16777216 px)';",
                 "  const n = w * h; const z = new Float32Array(n); z.fill(Infinity);",
                 "  const id = ++_cryoGfxId; _cryoSurfs.set(id, { w, h, pix: new Uint32Array(n), zbuf: z }); return id;",
                 "}",

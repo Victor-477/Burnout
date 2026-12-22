@@ -503,8 +503,11 @@ _CRYO_SURFS = {}
 
 def _cryo_fbuf_new(n):
     global _CRYO_GFX_ID
+    sz = max(0, int(n))
+    if sz > 16777216:
+        raise RuntimeError("[Cryo Security] ResourceLimit: fbuf_new exceeds max elements (16777216)")
     _CRYO_GFX_ID += 1
-    _CRYO_FBUFS[_CRYO_GFX_ID] = [0.0] * max(0, int(n))
+    _CRYO_FBUFS[_CRYO_GFX_ID] = [0.0] * sz
     return _CRYO_GFX_ID
 
 def _cryo_fbuf_get(h, i):
@@ -541,6 +544,8 @@ def _cryo_blend_argb(dst, src):
 def _cryo_surf_new(w, h):
     global _CRYO_GFX_ID
     w, h = max(1, int(w)), max(1, int(h))
+    if w > 8192 or h > 8192 or w * h > 16777216:
+        raise RuntimeError("[Cryo Security] ResourceLimit: surf_new exceeds safe limit (8192x8192 / 16777216 px)")
     _CRYO_GFX_ID += 1
     _CRYO_SURFS[_CRYO_GFX_ID] = [w, h, [0] * (w * h), [float('inf')] * (w * h)]
     return _CRYO_GFX_ID
