@@ -10,6 +10,7 @@
 from ast_nodes import *
 from foreign import collect_imports, resolve_library_lang
 import json
+import math
 from typing import List, Dict, Set, Optional
 
 
@@ -70,6 +71,28 @@ def _split_top_commas(s: str):
     return out
 
 
+def _fn_param_types(t: str) -> List[str]:
+    """Extract parameter types from a Cryo function type 'fn(P1,P2)->R'."""
+    if not t:
+        return []
+    t = t.strip()
+    if t.startswith('(') and t.endswith(')'):
+        t = t[1:-1].strip()
+    if not t.startswith('fn('):
+        return []
+    i, depth = 3, 1
+    while i < len(t) and depth:
+        if t[i] == '(':
+            depth += 1
+        elif t[i] == ')':
+            depth -= 1
+        if depth == 0:
+            break
+        i += 1
+    inner = t[3:i].strip()
+    return _split_top_commas(inner) if inner else []
+
+
 def _go_fn_type(t: str) -> str:
     """'fn(P1,P2)->R' -> 'func(goP1, goP2) goR' (R empty if void)."""
     i, depth = 3, 1
@@ -89,6 +112,9 @@ def _go_fn_type(t: str) -> str:
     return f"func({gp})" + (f" {gr}" if gr else "")
 
 
+_STRUCT_NAMES: Set[str] = set()
+
+
 def go_type(t: str) -> str:
     if not t:
         return ''
@@ -97,7 +123,10 @@ def go_type(t: str) -> str:
     if t.startswith('fn(') and '->' in t:     # function type -> func(...)...
         return _go_fn_type(t)
     if t.endswith('?'):                       # optional -> pointer
-        return '*' + go_type(t[:-1])
+        inner = t[:-1]
+        if inner in _STRUCT_NAMES:
+            return f"*{gid(inner)}"
+        return '*' + go_type(inner)
     if t.startswith('map<') and t.endswith('>'):
         k, v = _split_type_pair(t[4:-1])
         return f"map[{go_type(k)}]{go_type(v)}"
@@ -107,6 +136,8 @@ def go_type(t: str) -> str:
         return f"*cryoFuture[{go_type(t[7:-1])}]"
     if t.endswith('[]'):
         return '[]' + go_type(t[:-2])
+    if t in _STRUCT_NAMES:
+        return f"*{gid(t)}"
     return GO_TYPE.get(t, t)   # structs/enums pass straight through
 
 
@@ -235,6 +266,13 @@ class TypeEnv:
                        'pyro_exec': 'string', 'pyro_env': 'string',
                        'pyro_args': 'string[]', 'pyro_time': 'int',
                        'pyro_read': 'string', 'pyro_write_file': 'bool',
+                       'append_file': 'bool', 'sha256': 'string', 'hmac_sha256': 'string', 'random_token': 'string', 'typeof': 'string', 'byte_len': 'int',
+                       'read_bytes': 'int[]', 'self_exe': 'string', 'run_pyro': 'int',
+                       'pyro_run_capture': 'map<string,any>', 'pyro_call': 'map<string,any>', 'polyglot_exec': 'map<string,any>',
+                       'cpu_count': 'int', 'thread_spawn': 'int', 'thread_join': 'any',
+                       'chan_new': 'int', 'chan_send': 'bool', 'chan_recv': 'any', 'chan_try_recv': 'map<string,any>',
+                       'mutex_new': 'int',
+                       'atomic_new': 'int', 'atomic_load': 'int', 'atomic_add': 'int', 'atomic_cas': 'bool',
                        'pyro_open': 'bool',
                        'sign': 'int', 'gcd': 'int', 'hypot': 'number',
                        'upper': 'string', 'lower': 'string', 'trim': 'string',
@@ -335,6 +373,11 @@ class CodeGenGo:
         # 11.30 — generated variant struct name -> its Cryo member name, so
         # cryoStr can lead an enum value with `tag:` the way pyro and node do.
         self._enum_tags: Dict[str, str] = {}
+        # ISSUES/36 — map fn_name -> set of array-typed parameter indices mutated
+        # via .push() (directly or transitively), promoted to *[]T in Go so caller
+        # sees slice header growth (matching Pyro and Node reference semantics).
+        self._mutated_arr_params: Dict[str, Set[int]] = {}
+        self._cur_mut_arr_params: Set[str] = set()
 
     @property
     def _safe_mode(self) -> bool:
@@ -348,7 +391,9 @@ class CodeGenGo:
     # ── main entry ───────────────────────────────────
 
     def generate(self, program: Program) -> str:
+        _STRUCT_NAMES.clear()
         self._pre_scan(program.statements)
+        self._mutated_arr_params = self._find_mutated_array_params(program.statements)
         # Roadmap 11.1 — a top-level `var` is module state, not a local of
         # main. Types are registered before ANY body is generated, so a
         # function defined above the declaration still infers it.
@@ -400,6 +445,7 @@ class CodeGenGo:
         for n in stmts:
             if isinstance(n, StructDecl):
                 self.te.reg_struct(n.name, {f.name: f.field_type for f in n.fields})
+                _STRUCT_NAMES.add(n.name)
             elif isinstance(n, EnumDecl):
                 self.te.reg_enum(n.name)
                 # 12.9 — an enum with no data at all compiles to plain Go
@@ -415,8 +461,8 @@ class CodeGenGo:
                     if not m.fields:
                         self.te._zero_arg_enums.add(m.name)
                         self.te._zero_arg_enums.add(f"{n.name}_{m.name}")
-                    self.te.reg_fn(m.name, n.name)
-                    self.te.reg_fn(f"{n.name}_{m.name}", n.name)
+                    self.te.reg_fn(m.name, n.name, [(ft, f"v{i}") for i, ft in enumerate(m.fields)])
+                    self.te.reg_fn(f"{n.name}_{m.name}", n.name, [(ft, f"v{i}") for i, ft in enumerate(m.fields)])
             elif isinstance(n, FunctionDecl):
                 self.te.reg_fn(n.name, n.return_type or 'void', n.params)
             elif isinstance(n, ConstDecl):
@@ -561,7 +607,7 @@ class CodeGenGo:
                   "\tcase reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:",
                   "\t\treturn strconv.FormatUint(rv.Uint(), 10)",
                   "\tcase reflect.Float32, reflect.Float64:",
-                  "\t\treturn strconv.FormatFloat(rv.Float(), 'g', -1, 64)",
+                  "\t\tif rv.Float() == 0 && math.Signbit(rv.Float()) { return \"-0\" }\n\t\treturn strconv.FormatFloat(rv.Float(), 'g', -1, 64)",
                   "\t}",
                   "\treturn fmt.Sprint(v)", "}", ""]
         if 'or' in self._helpers:
@@ -593,11 +639,95 @@ class CodeGenGo:
                   "\ta[i] = v", "}",
                   "",
                   "func cryoStrIndex(s string, i int64) string {",
-                  "\tif i < 0 || i >= int64(len(s)) {",
-                  '\t\tpanic("[Cryo Security] IndexError: string index out of bounds")',
+                  "\tif i < 0 { panic(\"[Cryo Security] IndexError: string index out of bounds\") }",
+                  "\tif i < int64(len(s)) {",
+                  "\t\tascii := true",
+                  "\t\tfor j := int64(0); j <= i; j++ { if s[j] >= utf8.RuneSelf { ascii = false; break } }",
+                  "\t\tif ascii { return s[i : i+1] }",
                   "\t}",
-                  "\treturn string(s[i])", "}", ""]
-            self._imports.add('fmt')
+                  "\tvar pos int64",
+                  "\tfor bp := 0; bp < len(s); {",
+                  "\t\t_, sz := utf8.DecodeRuneInString(s[bp:])",
+                  "\t\tif pos == i { return s[bp : bp+sz] }",
+                  "\t\tbp += sz; pos++",
+                  "\t}",
+                  '\tpanic("[Cryo Security] IndexError: string index out of bounds")',
+                  "}", ""]
+            self._imports.update(('fmt', 'unicode/utf8'))
+        if 'jsonval' in self._helpers:
+            self._imports.update(('encoding/json', 'fmt', 'reflect', 'strconv', 'strings'))
+            H += [
+                "func cryoTypeOf(v any) string {",
+                '\tif v == nil { return "null" }',
+                "\tswitch v.(type) {",
+                '\tcase bool: return "bool"',
+                '\tcase int, int64: return "int"',
+                '\tcase float32, float64: return "number"',
+                '\tcase string: return "string"',
+                "\t}",
+                "\trv := reflect.ValueOf(v)",
+                "\tswitch rv.Kind() {",
+                '\tcase reflect.Pointer: if rv.IsNil() { return "null" }; return cryoTypeOf(rv.Elem().Interface())',
+                '\tcase reflect.Slice, reflect.Array: return "array"',
+                '\tcase reflect.Map, reflect.Struct: return "map"',
+                '\tcase reflect.Func: return "fn"',
+                "\t}",
+                '\treturn "unknown"',
+                "}",
+                "type cryoFieldSpec struct { Name string; Type string }",
+                "func cryoJSONCheck(val any, spec string, typeName string, structs map[string][]cryoFieldSpec, fName string, fOwner string) {",
+                '\tisOpt := strings.HasSuffix(spec, "?")',
+                '\tbase := spec',
+                '\tif isOpt { base = spec[:len(spec)-1] }',
+                '\tfail := func() {',
+                '\t\tif fName != "" { panic(fmt.Sprintf("[Cryo JSON] invalid field \'%s\' for type \'%s\': expected %s", fName, fOwner, spec)) }',
+                '\t\tpanic(fmt.Sprintf("[Cryo JSON] invalid value for type \'%s\'", typeName))',
+                '\t}',
+                '\tif val == nil { if isOpt { return }; fail() }',
+                '\tif base == "any" { return }',
+                '\tif base == "int" {',
+                '\t\tnum, ok := val.(json.Number); if !ok { fail() }',
+                '\t\tif _, err := strconv.ParseInt(num.String(), 10, 64); err != nil { fail() }',
+                '\t\treturn',
+                '\t}',
+                '\tif base == "number" {',
+                '\t\tnum, ok := val.(json.Number); if !ok { fail() }',
+                '\t\tif _, err := num.Float64(); err != nil { fail() }',
+                '\t\treturn',
+                '\t}',
+                '\tif base == "string" { if _, ok := val.(string); !ok { fail() }; return }',
+                '\tif base == "bool" { if _, ok := val.(bool); !ok { fail() }; return }',
+                '\tif strings.HasSuffix(base, "[]") {',
+                '\t\tarr, ok := val.([]any); if !ok { fail() }',
+                '\t\tet := base[:len(base)-2]',
+                '\t\tfor _, x := range arr { cryoJSONCheck(x, et, et, structs, "", "") }',
+                '\t\treturn',
+                '\t}',
+                '\tif strings.HasPrefix(base, "map<") && strings.HasSuffix(base, ">") {',
+                '\t\tif _, ok := val.(map[string]any); !ok { fail() }; return',
+                '\t}',
+                '\tif flds, ok := structs[base]; ok {',
+                '\t\tm, ok := val.(map[string]any); if !ok { fail() }',
+                '\t\tfor _, f := range flds {',
+                '\t\t\tfv, exists := m[f.Name]',
+                '\t\t\tif !exists {',
+                '\t\t\t\tif strings.HasSuffix(f.Type, "?") { continue }',
+                '\t\t\t\tpanic(fmt.Sprintf("[Cryo JSON] missing required field \'%s\' for type \'%s\'", f.Name, base))',
+                '\t\t\t}',
+                '\t\t\tcryoJSONCheck(fv, f.Type, f.Type, structs, f.Name, base)',
+                '\t\t}',
+                '\t\treturn',
+                '\t}',
+                "}",
+                "func cryoJSONValidateStr(src string, targetType string, structs map[string][]cryoFieldSpec) {",
+                "\tdec := json.NewDecoder(strings.NewReader(src))",
+                "\tdec.UseNumber()",
+                "\tvar raw any",
+                '\tif err := dec.Decode(&raw); err != nil { panic("[Cryo JSON] invalid JSON") }',
+                '\tcryoJSONCheck(raw, targetType, targetType, structs, "", "")',
+                "}",
+                "",
+            ]
         if 'future' in self._helpers:
             # 12.11 — a future HOLDS its result; it does not hand it over.
             #
@@ -743,25 +873,60 @@ class CodeGenGo:
                   "\tcopy(b, a[start:end])",
                   "\treturn b", "}", ""]
         if 'strslice' in self._helpers:
-            H += ["// cryoStrSlice: substring [start, end) with safe bounds.",
-                  "// Byte-indexed, matching the VM's slice() on strings.",
+            self._imports.add('unicode/utf8')
+            H += ["// cryoStrSlice: Unicode character substring [start, end) with safe bounds (#30).",
                   "func cryoStrSlice(s string, start, end int64) string {",
-                  "\tn := int64(len(s))",
                   "\tif start < 0 { start = 0 }",
-                  "\tif end > n { end = n }",
-                  "\tif start > end { start = end }",
-                  "\treturn s[start:end]", "}", ""]
+                  "\tif end <= start { return \"\" }",
+                  "\tascii := true",
+                  "\tfor k := 0; k < len(s); k++ { if s[k] >= utf8.RuneSelf { ascii = false; break } }",
+                  "\tif ascii {",
+                  "\t\tn := int64(len(s))",
+                  "\t\tif end > n { end = n }",
+                  "\t\tif start >= end { return \"\" }",
+                  "\t\treturn s[start:end]",
+                  "\t}",
+                  "\tbs, be := len(s), len(s)",
+                  "\tvar ci int64",
+                  "\tfor bp := 0; bp < len(s); {",
+                  "\t\tif ci == start { bs = bp }",
+                  "\t\tif ci == end { be = bp; break }",
+                  "\t\t_, sz := utf8.DecodeRuneInString(s[bp:])",
+                  "\t\tbp += sz; ci++",
+                  "\t}",
+                  "\tif bs >= len(s) || bs >= be { return \"\" }",
+                  "\treturn s[bs:be]", "}", ""]
         if 'pad' in self._helpers:
-            self._imports.add('strings')
-            H += ["// cryoPad: pad_start/pad_end (JS padStart/padEnd semantics).",
+            self._imports.update(('strings', 'unicode/utf8'))
+            H += ["// cryoPad: pad_start/pad_end with Unicode character counting (#30).",
                   "func cryoPad(s string, width int, pad string, atStart bool) string {",
-                  "\tif len(s) >= width || pad == \"\" { return s }",
-                  "\tneed := width - len(s)",
+                  "\tcur := utf8.RuneCountInString(s)",
+                  "\tpadLen := utf8.RuneCountInString(pad)",
+                  "\tif cur >= width || padLen == 0 { return s }",
+                  "\tneed := width - cur",
                   "\tvar b strings.Builder",
-                  "\tfor b.Len() < need { b.WriteString(pad) }",
-                  "\tfiller := b.String()[:need]",
+                  "\twritten := 0",
+                  "\tfor written+padLen <= need { b.WriteString(pad); written += padLen }",
+                  "\tif written < need {",
+                  "\t\trem := need - written",
+                  "\t\tbp := 0",
+                  "\t\tfor k := 0; k < rem && bp < len(pad); k++ { _, sz := utf8.DecodeRuneInString(pad[bp:]); bp += sz }",
+                  "\t\tb.WriteString(pad[:bp])",
+                  "\t}",
+                  "\tfiller := b.String()",
                   "\tif atStart { return filler + s }",
                   "\treturn s + filler", "}", ""]
+        if 'strfind' in self._helpers:
+            self._imports.update(('strings', 'unicode/utf8'))
+            H += ["func cryoStrFind(s, sub string) int64 {",
+                  "\tidx := strings.Index(s, sub)",
+                  "\tif idx < 0 { return -1 }",
+                  "\treturn int64(utf8.RuneCountInString(s[:idx]))", "}", ""]
+        if 'anylen' in self._helpers:
+            self._imports.update(('reflect', 'unicode/utf8'))
+            H += ["func cryoAnyLen(x any) int64 {",
+                  "\tif s, ok := x.(string); ok { return int64(utf8.RuneCountInString(s)) }",
+                  "\treturn int64(reflect.ValueOf(x).Len())", "}", ""]
         if 'concat' in self._helpers:
             H += ["func cryoConcat[T any](a, b []T) []T {",
                   "\tc := make([]T, 0, len(a)+len(b))",
@@ -824,7 +989,7 @@ class CodeGenGo:
             # rendered by the key's own text. Normalising structs to maps first
             # makes Marshal sort them too, so all three backends agree and the
             # rule is the one cryoStr already states: pairs ordered by key text.
-            self._imports.update(('reflect', 'strings', 'fmt'))
+            self._imports.update(('reflect', 'strings', 'fmt', 'encoding/json'))
             H += ["func cryoJSONNorm(v any) any {",
                   "\trv := reflect.ValueOf(v)",
                   "\tfor rv.Kind() == reflect.Ptr || rv.Kind() == reflect.Interface {",
@@ -870,7 +1035,7 @@ class CodeGenGo:
                   "\treturn d", "}", ""]
         if 'unwrap' in self._helpers:
             H += ["func cryoUnwrap[T any](p *T) T {",
-                  "\tif p == nil {", '\t\tpanic("[Cryo Security] NullPointer: unwrap of null optional")', "\t}",
+                  "\tif p == nil {", '\t\tpanic("[Cryo Security] unwrap of null value")', "\t}",
                   "\treturn *p", "}", ""]
         if 'sameptr' in self._helpers:
             self._imports.add('reflect')
@@ -917,13 +1082,44 @@ class CodeGenGo:
                   "\t}",
                   "\treturn f", "}", ""]
         if 'substr' in self._helpers:
-            H += ["// cryoSubstr: string slicing with safe limits.",
+            self._imports.add('unicode/utf8')
+            H += ["// cryoSubstr: Unicode character slicing with safe limits (#30).",
                   "func cryoSubstr(s string, i, n int64) string {",
-                  "\tif i < 0 {", "\t\ti = 0", "\t}",
-                  "\tif i > int64(len(s)) {", "\t\ti = int64(len(s))", "\t}",
-                  "\tend := i + n",
-                  "\tif n < 0 || end > int64(len(s)) {", "\t\tend = int64(len(s))", "\t}",
-                  "\treturn s[i:end]", "}", ""]
+                  "\tif i < 0 { i = 0 }",
+                  "\tif n == 0 { return \"\" }",
+                  "\tascii := true",
+                  "\tfor k := 0; k < len(s); k++ { if s[k] >= utf8.RuneSelf { ascii = false; break } }",
+                  "\tif ascii {",
+                  "\t\tln := int64(len(s))",
+                  "\t\tif i > ln { i = ln }",
+                  "\t\tif n < 0 { return s[i:] }",
+                  "\t\tend := ln",
+                  "\t\tif n < ln-i { end = i + n }",
+                  "\t\treturn s[i:end]",
+                  "\t}",
+                  "\tif n < 0 {",
+                  "\t\tvar ci int64",
+                  "\t\tfor bp := 0; bp < len(s); {",
+                  "\t\t\tif ci == i { return s[bp:] }",
+                  "\t\t\t_, sz := utf8.DecodeRuneInString(s[bp:])",
+                  "\t\t\tbp += sz; ci++",
+                  "\t\t}",
+                  "\t\treturn \"\"",
+                  "\t}",
+                  "\tbs, be := len(s), len(s)",
+                  "\tvar ci, taken int64",
+                  "\tstarted := false",
+                  "\tfor bp := 0; bp < len(s); {",
+                  "\t\tif !started && ci == i { bs = bp; started = true }",
+                  "\t\tif started {",
+                  "\t\t\tif taken == n { be = bp; break }",
+                  "\t\t\ttaken++",
+                  "\t\t}",
+                  "\t\t_, sz := utf8.DecodeRuneInString(s[bp:])",
+                  "\t\tbp += sz; ci++",
+                  "\t}",
+                  "\tif !started || bs >= be { return \"\" }",
+                  "\treturn s[bs:be]", "}", ""]
         if 'input' in self._helpers:
             self._imports.update(('bufio', 'os', 'fmt', 'strings'))
             H += ["var cryoStdin = bufio.NewReader(os.Stdin)",
@@ -977,8 +1173,150 @@ class CodeGenGo:
                   "\tbuf := make([]byte, len(data))",
                   "\tfor i, v := range data { buf[i] = byte(v & 0xFF) }",
                   "\treturn os.WriteFile(path, buf, 0644) == nil", "}", ""]
+        if 'readbytes' in self._helpers:
+            self._imports.add('os')
+            H += ["// cryoReadBytes: reads a file into an int[] of unsigned bytes.",
+                  "func cryoReadBytes(path string) []int64 {",
+                  '\tcryoSandboxGuard("read_bytes()")',
+                  "\traw, err := os.ReadFile(path)",
+                  "\tif err != nil { return []int64{} }",
+                  "\tout := make([]int64, len(raw))",
+                  "\tfor i, b := range raw { out[i] = int64(b) }",
+                  "\treturn out", "}", ""]
+        if 'selfexe' in self._helpers:
+            self._imports.add('os')
+            H += ["func cryoSelfExe() string {",
+                  "\tp, err := os.Executable()",
+                  '\tif err != nil { return "" }',
+                  "\treturn p", "}", ""]
+        if 'anytoint' in self._helpers:
+            self._imports.add('strconv')
+            H += ["func cryoAnyToInt(v any) int64 {",
+                  "\tswitch x := v.(type) {",
+                  "\tcase int64: return x",
+                  "\tcase int: return int64(x)",
+                  "\tcase float64: return int64(x)",
+                  "\tcase bool: if x { return 1 }; return 0",
+                  "\tcase string: n, _ := strconv.ParseInt(x, 10, 64); return n",
+                  "\tdefault: return 0",
+                  "\t}", "}", ""]
+        if 'threads' in self._helpers:
+            self._imports.update(('sync', 'sync/atomic', 'fmt'))
+            H += [
+                "type cryoThreadRec struct { done chan struct{}; res any; errMsg string }",
+                "type cryoChanRec struct { ch chan any; mu sync.Mutex; closed bool }",
+                "var cryoSyncId atomic.Int64",
+                "var cryoSyncMu sync.Mutex",
+                "var cryoThreads = map[int64]*cryoThreadRec{}",
+                "var cryoChans = map[int64]*cryoChanRec{}",
+                "var cryoMutexes = map[int64]*sync.Mutex{}",
+                "var cryoAtomics = map[int64]*atomic.Int64{}",
+                "func cryoThreadSpawn[T any](fn func() T) int64 {",
+                "\tid := cryoSyncId.Add(1)",
+                "\tth := &cryoThreadRec{done: make(chan struct{})}",
+                "\tcryoSyncMu.Lock(); cryoThreads[id] = th; cryoSyncMu.Unlock()",
+                "\tgo func() {",
+                "\t\tdefer func() {",
+                "\t\t\tif r := recover(); r != nil { th.errMsg = fmt.Sprint(r) }",
+                "\t\t\tclose(th.done)",
+                "\t\t}()",
+                "\t\tth.res = fn()",
+                "\t}()",
+                "\treturn id",
+                "}",
+                "func cryoThreadJoin(id int64) any {",
+                "\tcryoSyncMu.Lock(); th, ok := cryoThreads[id]; cryoSyncMu.Unlock()",
+                '\tif !ok { panic(fmt.Sprintf("[Cryo Concurrency] invalid thread handle %d", id)) }',
+                "\t<-th.done",
+                '\tif th.errMsg != "" { panic(th.errMsg) }',
+                "\treturn th.res",
+                "}",
+                "func cryoChanNew(c int64) int64 {",
+                "\tif c < 0 { c = 0 }",
+                "\tid := cryoSyncId.Add(1)",
+                "\tcryoSyncMu.Lock(); cryoChans[id] = &cryoChanRec{ch: make(chan any, int(c))}; cryoSyncMu.Unlock()",
+                "\treturn id",
+                "}",
+                "func cryoChanSend(id int64, v any) (sent bool) {",
+                "\tcryoSyncMu.Lock(); ch, ok := cryoChans[id]; cryoSyncMu.Unlock()",
+                "\tif !ok { return false }",
+                "\tch.mu.Lock(); if ch.closed { ch.mu.Unlock(); return false }; ch.mu.Unlock()",
+                "\tdefer func() { if recover() != nil { sent = false } }()",
+                "\tch.ch <- v; return true",
+                "}",
+                "func cryoChanRecv(id int64) any {",
+                "\tcryoSyncMu.Lock(); ch, ok := cryoChans[id]; cryoSyncMu.Unlock()",
+                "\tif !ok { return nil }",
+                "\tv, open := <-ch.ch; if !open { return nil }; return v",
+                "}",
+                "func cryoChanTryRecv(id int64) map[string]any {",
+                "\tcryoSyncMu.Lock(); ch, ok := cryoChans[id]; cryoSyncMu.Unlock()",
+                '\tif !ok { return map[string]any{"ok": false, "value": nil, "closed": true} }',
+                "\tselect {",
+                "\tcase v, open := <-ch.ch:",
+                '\t\tif !open { return map[string]any{"ok": false, "value": nil, "closed": true} }',
+                '\t\treturn map[string]any{"ok": true, "value": v, "closed": false}',
+                "\tdefault:",
+                '\t\treturn map[string]any{"ok": false, "value": nil, "closed": false}',
+                "\t}",
+                "}",
+                "func cryoChanClose(id int64) {",
+                "\tcryoSyncMu.Lock(); ch, ok := cryoChans[id]; cryoSyncMu.Unlock()",
+                "\tif !ok { return }",
+                "\tch.mu.Lock(); if !ch.closed { ch.closed = true; close(ch.ch) }; ch.mu.Unlock()",
+                "}",
+                "func cryoMutexNew() int64 { id := cryoSyncId.Add(1); cryoSyncMu.Lock(); cryoMutexes[id] = &sync.Mutex{}; cryoSyncMu.Unlock(); return id }",
+                "func cryoMutexLock(id int64) { cryoSyncMu.Lock(); m, ok := cryoMutexes[id]; cryoSyncMu.Unlock(); if ok { m.Lock() } }",
+                "func cryoMutexUnlock(id int64) { cryoSyncMu.Lock(); m, ok := cryoMutexes[id]; cryoSyncMu.Unlock(); if ok { m.Unlock() } }",
+                "func cryoWithLock[T any](id int64, fn func() T) T { cryoMutexLock(id); defer cryoMutexUnlock(id); return fn() }",
+                "func cryoAtomicNew(v int64) int64 { id := cryoSyncId.Add(1); a := &atomic.Int64{}; a.Store(v); cryoSyncMu.Lock(); cryoAtomics[id] = a; cryoSyncMu.Unlock(); return id }",
+                "func cryoAtomicLoad(id int64) int64 { cryoSyncMu.Lock(); a, ok := cryoAtomics[id]; cryoSyncMu.Unlock(); if !ok { return 0 }; return a.Load() }",
+                "func cryoAtomicStore(id, v int64) { cryoSyncMu.Lock(); a, ok := cryoAtomics[id]; cryoSyncMu.Unlock(); if ok { a.Store(v) } }",
+                "func cryoAtomicAdd(id, d int64) int64 { cryoSyncMu.Lock(); a, ok := cryoAtomics[id]; cryoSyncMu.Unlock(); if !ok { return 0 }; return a.Add(d) }",
+                "func cryoAtomicCAS(id, o, n int64) bool { cryoSyncMu.Lock(); a, ok := cryoAtomics[id]; cryoSyncMu.Unlock(); if !ok { return false }; return a.CompareAndSwap(o, n) }",
+                "",
+            ]
+        if 'polyglot' in self._helpers:
+            self._imports.update(('os', 'os/exec', 'bytes', 'strings', 'runtime', 'time'))
+            H += ["func cryoPolyglotExec(lang, code, inputJSON string) map[string]any {",
+                  '\tcryoSandboxGuard("polyglot_exec()")',
+                  "\tt0 := time.Now()",
+                  "\tl := strings.ToLower(strings.TrimSpace(lang))",
+                  '\text := ""',
+                  '\tswitch l {',
+                  '\tcase "python", "py": ext = ".py"',
+                  '\tcase "node", "js", "javascript": ext = ".js"',
+                  '\tcase "go": ext = ".go"',
+                  '\tcase "shell", "sh", "powershell", "bash":',
+                  '\t\tif runtime.GOOS == "windows" { ext = ".ps1" } else { ext = ".sh" }',
+                  '\tdefault:',
+                  '\t\treturn map[string]any{"ok": false, "exit_code": int64(1), "stdout": "", "stderr": "unsupported polyglot language: " + lang, "duration_ms": time.Since(t0).Milliseconds()}',
+                  "\t}",
+                  '\ttmp, err := os.CreateTemp("", "cryo_pg_*"+ext)',
+                  '\tif err != nil { return map[string]any{"ok": false, "exit_code": int64(1), "stdout": "", "stderr": err.Error(), "duration_ms": time.Since(t0).Milliseconds()} }',
+                  "\ttmpPath := tmp.Name()",
+                  "\t_, _ = tmp.WriteString(code); _ = tmp.Close()",
+                  "\tdefer os.Remove(tmpPath)",
+                  "\tvar cmd *exec.Cmd",
+                  '\tswitch l {',
+                  '\tcase "python", "py":',
+                  '\t\tpy := "python3"; if runtime.GOOS == "windows" { py = "python" } else if _, e := exec.LookPath(py); e != nil { py = "python" }',
+                  "\t\tcmd = exec.Command(py, tmpPath)",
+                  '\tcase "node", "js", "javascript": cmd = exec.Command("node", tmpPath)',
+                  '\tcase "go": cmd = exec.Command("go", "run", tmpPath)',
+                  "\tdefault:",
+                  '\t\tif runtime.GOOS == "windows" { cmd = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", tmpPath) } else { cmd = exec.Command("sh", tmpPath) }',
+                  "\t}",
+                  "\tvar outB, errB bytes.Buffer",
+                  "\tcmd.Stdout = &outB; cmd.Stderr = &errB; cmd.Stdin = strings.NewReader(inputJSON)",
+                  '\tcmd.Env = append(os.Environ(), "CRYO_INPUT="+inputJSON, "PYTHONIOENCODING=utf-8")',
+                  "\trerr := cmd.Run()",
+                  "\tvar ec int64 = 0",
+                  "\tif rerr != nil { if ee, ok := rerr.(*exec.ExitError); ok { ec = int64(ee.ExitCode()) } else { ec = 1; if errB.Len() == 0 { errB.WriteString(rerr.Error()) } } }",
+                  '\treturn map[string]any{"ok": ec == 0, "exit_code": ec, "stdout": outB.String(), "stderr": errB.String(), "duration_ms": time.Since(t0).Milliseconds()}',
+                  "}", ""]
         if 'llm' in self._helpers:
-            self._imports.update(('os', 'net/http', 'io', 'encoding/json', 'bytes', 'fmt', 'time'))
+            self._imports.update(('os', 'net/http', 'io', 'encoding/json', 'bytes', 'fmt', 'time', 'strings'))
             self._imports.add('strconv')
             H += ["// cryoLLMPost: POST to CRYO_LLM_URL. Returns (text, kind,",
                   "// detail); kind is \"\" on success (roadmap 11.19).",
@@ -1223,7 +1561,7 @@ class CodeGenGo:
                   '\t\t\t"matching this schema exactly:\\n" + schema',
                   "\t}", "}", ""]
         if 'llmstream' in self._helpers:
-            self._imports.update(('bufio', 'strings', 'sync'))
+            self._imports.update(('bufio', 'strings', 'sync', 'os', 'net/http', 'encoding/json', 'bytes', 'fmt', 'time'))
             H += ["// ── LLM streaming (roadmap 11.17) ──",
                   "// The request runs in a goroutine feeding a channel, so the",
                   "// program sees each token as it lands instead of waiting for",
@@ -1356,7 +1694,7 @@ class CodeGenGo:
                   '\tif st == nil { return "" }',
                   "\treturn st.cur", "}", ""]
         if 'agent' in self._helpers:
-            self._imports.update(('sync', 'fmt', 'os'))
+            self._imports.update(('sync', 'fmt', 'os', 'encoding/json'))
             H += ["// ── agent loop (roadmap 11.20) ──",
                   "// Contract: POST {model, messages, tools} ->",
                   "//   {\"tool_call\": {name, arguments}}      one call",
@@ -1722,10 +2060,66 @@ class CodeGenGo:
                 f'\t{go_field(f.name)} {go_type(f.field_type)} `json:"{f.name}"`')
         self._struct_defs.append("}")
 
+    def _find_mutated_array_params(self, stmts: List[Node]) -> Dict[str, Set[int]]:
+        """ISSUES/36: find (fn_name -> {param_idx}) for T[] params mutated by .push()."""
+        from dataclasses import fields as _dc_fields
+        def walk(node):
+            if isinstance(node, Node):
+                yield node
+                for f in _dc_fields(node):
+                    yield from walk(getattr(node, f.name))
+            elif isinstance(node, (list, tuple)):
+                for item in node:
+                    yield from walk(item)
+        fns: Dict[str, FunctionDecl] = {
+            n.name: n for n in stmts
+            if isinstance(n, FunctionDecl) and not getattr(n, 'is_tool', False)
+        }
+        as_values: Set[str] = set()
+        for n in walk(stmts):
+            if isinstance(n, Identifier) and n.name in fns:
+                as_values.add(n.name)
+        mutated: Dict[str, Set[int]] = {}
+        changed = True
+        while changed:
+            changed = False
+            for fname, fn in fns.items():
+                if fname in as_values:
+                    continue
+                arr_params = {
+                    pn: idx for idx, (pt, pn) in enumerate(fn.params)
+                    if pt and pt.endswith('[]') and not pt.endswith('?')
+                }
+                if not arr_params:
+                    continue
+                for n in walk(fn.body):
+                    if (isinstance(n, MethodCallExpr) and n.method == 'push'
+                            and isinstance(n.obj, Identifier) and n.obj.name in arr_params):
+                        idx = arr_params[n.obj.name]
+                        if idx not in mutated.get(fname, ()):
+                            mutated.setdefault(fname, set()).add(idx)
+                            changed = True
+                    elif isinstance(n, CallExpr) and n.callee in mutated:
+                        for arg_i in mutated[n.callee]:
+                            if arg_i < len(n.args):
+                                arg = n.args[arg_i]
+                                if isinstance(arg, Identifier) and arg.name in arr_params:
+                                    idx = arr_params[arg.name]
+                                    if idx not in mutated.get(fname, ()):
+                                        mutated.setdefault(fname, set()).add(idx)
+                                        changed = True
+        return mutated
+
     def _fn(self, n: FunctionDecl):
         if getattr(n, 'is_tool', False):
             self._tools.append(n)          # registers as a tool exposed to LLMs
-        params = ', '.join(f"{gid(pn)} {go_type(pt)}" for pt, pn in n.params)
+        mut_idxs = self._mutated_arr_params.get(n.name, set())
+        params = ', '.join(
+            f"{gid(pn)} *{go_type(pt)}" if i in mut_idxs else f"{gid(pn)} {go_type(pt)}"
+            for i, (pt, pn) in enumerate(n.params)
+        )
+        prev_mut = self._cur_mut_arr_params
+        self._cur_mut_arr_params = {pn for i, (_pt, pn) in enumerate(n.params) if i in mut_idxs}
         ret = go_type(n.return_type or 'void')
         ret_s = f" {ret}" if ret else ""
         prev_ret = self._cur_fn_ret
@@ -1747,6 +2141,7 @@ class CodeGenGo:
         self._emit()
         self._cur_fn_ret = prev_ret
         self._cur_fn_name = prev_name
+        self._cur_mut_arr_params = prev_mut
 
     def _const(self, n: ConstDecl):
         self.te.set(n.name, n.var_type)
@@ -1761,6 +2156,7 @@ class CodeGenGo:
         elif isinstance(node, ConstDecl):          self._local_const(node)
         elif isinstance(node, Assignment):         self._assign(node)
         elif isinstance(node, IndexAssignment):    self._index_assign(node)
+        elif isinstance(node, FieldAssignment):    self._field_assign(node)
         elif isinstance(node, CompoundAssignment): self._compound(node)
         elif isinstance(node, Increment):          self._incr(node)
         elif isinstance(node, Return):             self._return(node)
@@ -1798,6 +2194,8 @@ class CodeGenGo:
         self._emit(f"{tmp} := {self._expr(inner)}")
         if is_optional(t):
             self._emit(f"if {tmp} == nil {{ return nil }}")
+            if t[:-1] in _STRUCT_NAMES:
+                return tmp
             return f"(*{tmp})"
         ok = f"{gid(t)}_Ok"
         self._emit(f"if _, __ok := interface{{}}({tmp}).({ok}); !__ok {{ return {tmp} }}")
@@ -1857,6 +2255,8 @@ class CodeGenGo:
             bind(self._spawn(n.value, future_elem(vt)))
         elif n.value is not None:
             bind(self._expr_typed(n.value, vt))
+        elif vt in _STRUCT_NAMES:
+            bind(f"&{gid(vt)}{{}}", short=True)
         else:
             self._emit(f"var {name} {gt}")
         if not module:
@@ -1871,6 +2271,8 @@ class CodeGenGo:
             return self._expr(value)
         self._helpers.add('ptr')
         base = opt_type[:-1]                      # 'int?' -> 'int'
+        if base in _STRUCT_NAMES:
+            return self._expr(value)
         base_go = go_type(base)
         inner = self._expr(value)
         if base in ('int', 'number', 'string', 'bool'):
@@ -1888,7 +2290,7 @@ class CodeGenGo:
             return
         # _expr_typed, not _expr: the declared type of the target is what makes
         # an `any` on the right assertable (11.31).
-        self._emit(f"{gid(n.name)} = "
+        self._emit(f"{'*' + gid(n.name) if n.name in self._cur_mut_arr_params else gid(n.name)} = "
                    f"{self._expr_typed(n.value, self.te.get(n.name))}")
 
     def _index_assign(self, n: IndexAssignment):
@@ -1900,6 +2302,12 @@ class CodeGenGo:
                        f"{self._expr(n.index)}, {self._expr(n.value)})")
             return
         self._emit(f"{self._expr(n.obj)}[{self._expr(n.index)}] = {self._expr(n.value)}")
+
+    def _field_assign(self, n: FieldAssignment):
+        ot = self.te.infer(n.obj)
+        base = ot[:-1] if ot.endswith('?') else ot
+        ft = self.te.struct_field(base, n.field)
+        self._emit(f"{self._expr(n.obj)}.{go_field(n.field)} = {self._expr_typed(n.value, ft)}")
 
     def _compound(self, n: CompoundAssignment):
         self._emit(f"{gid(n.name)} {n.op} {self._expr(n.value)}")
@@ -1990,7 +2398,10 @@ class CodeGenGo:
             self._emit("}")
 
     def _while(self, n: While):
-        self._emit(f"for {self._expr(n.condition)} {{")
+        if isinstance(n.condition, Literal) and n.condition.kind == 'bool' and n.condition.value is True:
+            self._emit("for {")
+        else:
+            self._emit(f"for {self._expr(n.condition)} {{")
         self._indent += 1
         self._loop_depth += 1
         self.te.push()
@@ -2075,6 +2486,11 @@ class CodeGenGo:
             return f"{gid(node.name)} {node.op} {self._expr(node.value)}"
         if isinstance(node, Increment):
             return f"{gid(node.name)}{node.op}"
+        if isinstance(node, FieldAssignment):
+            ot = self.te.infer(node.obj)
+            base = ot[:-1] if ot.endswith('?') else ot
+            ft = self.te.struct_field(base, node.field)
+            return f"{self._expr(node.obj)}.{go_field(node.field)} = {self._expr_typed(node.value, ft)}"
         return self._expr(node)
 
     def _switch(self, n: Switch):
@@ -2159,6 +2575,7 @@ class CodeGenGo:
             self._indent += 1
             if n.catch_body is not None:
                 self._helpers.add('str')
+                self._imports.add('reflect')
                 self._emit("if r := recover(); r != nil {")
                 self._indent += 1
                 self._emit('if reflect.TypeOf(r).String() == "*runtime.PanicNilError" { r = nil }')
@@ -2262,7 +2679,12 @@ class CodeGenGo:
             if node.kind == 'bool':   return 'true' if node.value else 'false'
             if node.kind == 'string': return self._go_string(node.value)
             if node.kind == 'int':    return str(node.value)
-            if node.kind == 'float':  return repr(float(node.value))
+            if node.kind == 'float':
+                fv = float(node.value)
+                if fv == 0.0 and math.copysign(1.0, fv) < 0:
+                    self._imports.add('math')
+                    return 'math.Copysign(0, -1)'
+                return repr(fv)
             return str(node.value)
 
         if isinstance(node, Identifier):
@@ -2274,6 +2696,8 @@ class CodeGenGo:
                 return self._plain_enum_member[node.name]
             if node.name in self.te._zero_arg_enums and self.te.get(node.name) == 'unknown':
                 return f"{gid(node.name)}()"
+            if node.name in self._cur_mut_arr_params:
+                return f"(*{gid(node.name)})"
             return gid(node.name)
 
         if isinstance(node, BinaryExpr):
@@ -2283,6 +2707,12 @@ class CodeGenGo:
             return self._ternary(node)
 
         if isinstance(node, UnaryExpr):
+            if (node.op == '-' and isinstance(node.operand, Literal)
+                    and node.operand.kind == 'float'
+                    and float(node.operand.value) == 0.0
+                    and math.copysign(1.0, float(node.operand.value)) > 0):
+                self._imports.add('math')
+                return 'math.Copysign(0, -1)'
             op = {'!': '!', '~': '^', '-': '-'}.get(node.op, node.op)
             return f"({op}{self._expr(node.operand)})"
 
@@ -2291,7 +2721,8 @@ class CodeGenGo:
 
         if isinstance(node, CallValueExpr):
             # calling the result of an expression: `f(a)(b)`
-            args = ', '.join(self._expr(x) for x in node.args)
+            f_pts = _fn_param_types(self.te.infer(node.callee))
+            args = ', '.join(self._expr_typed(x, f_pts[i]) if i < len(f_pts) else self._expr(x) for i, x in enumerate(node.args))
             return f"{self._expr(node.callee)}({args})"
 
         if isinstance(node, MethodCallExpr):
@@ -2346,12 +2777,17 @@ class CodeGenGo:
                 else:
                     v_code = self._expr(v)
                 fields_code.append(f"{go_field(k)}: {v_code}")
-            return f"{gid(node.struct_name)}{{{', '.join(fields_code)}}}"
+            prefix = "&" if node.struct_name in _STRUCT_NAMES else ""
+            return f"{prefix}{gid(node.struct_name)}{{{', '.join(fields_code)}}}"
 
         if isinstance(node, CastExpr):
             return self._cast(node)
 
         if isinstance(node, UnwrapExpr):
+            ot = self.te.infer(node.operand)
+            if is_optional(ot) and ot[:-1] in _STRUCT_NAMES:
+                self._helpers.add('unwrap')
+                return f"cryoUnwrap[*({gid(ot[:-1])})](&({self._expr(node.operand)}))"
             self._helpers.add('unwrap')
             return f"cryoUnwrap({self._expr(node.operand)})"
 
@@ -2440,7 +2876,24 @@ class CodeGenGo:
         # json_decode(s) as T  ->  typed Unmarshal
         if isinstance(inner, CallExpr) and inner.callee == 'json_decode':
             self._imports.add('encoding/json')
+            self._helpers.add('jsonval')
             src = self._expr(inner.args[0]) if inner.args else '""'
+            smap_entries = []
+            for sname, fdict in self.te._structs.items():
+                fspecs = ', '.join(f'{{Name: "{fn}", Type: "{ft}"}}' for fn, ft in fdict.items())
+                smap_entries.append(f'"{sname}": {{{fspecs}}}')
+            smap_go = f"map[string][]cryoFieldSpec{{{', '.join(smap_entries)}}}"
+            if target in _STRUCT_NAMES:
+                return (f"func() {gt} {{ _s := {src}; cryoJSONValidateStr(_s, {json.dumps(target)}, {smap_go}); "
+                        f"var _v {gid(target)}; _ = json.Unmarshal([]byte(_s), &_v); return &_v }}()")
+            return (f"func() {gt} {{ _s := {src}; cryoJSONValidateStr(_s, {json.dumps(target)}, {smap_go}); "
+                    f"var _v {gt}; _ = json.Unmarshal([]byte(_s), &_v); return _v }}()")
+        if False:
+            self._imports.add('encoding/json')
+            src = self._expr(inner.args[0]) if inner.args else '""'
+            if target in _STRUCT_NAMES:
+                return (f"func() {gt} {{ var _v {gid(target)}; "
+                        f"_ = json.Unmarshal([]byte({src}), &_v); return &_v }}()")
             return (f"func() {gt} {{ var _v {gt}; "
                     f"_ = json.Unmarshal([]byte({src}), &_v); return _v }}()")
         # llm("model", prompt) as T  ->  typed structured output (Phase 3)
@@ -2456,6 +2909,11 @@ class CodeGenGo:
             # used to be assigned to _, so any bad reply became a zero value.
             self._helpers.add('llmtyped')
             self._imports.update(('fmt', 'os'))
+            if target in _STRUCT_NAMES:
+                return (f"func() {gt} {{ var _v {gid(target)}; "
+                        f"if _e := json.Unmarshal([]byte(cryoLLMTyped({model}, {prompt}, {schema}, {opts})), &_v); _e != nil {{ "
+                        f'fmt.Fprintln(os.Stderr, "[Cryo LLM] could not read the structured reply:", _e) }}; '
+                        f"return &_v }}()")
             return (f"func() {gt} {{ var _v {gt}; "
                     f"if _e := json.Unmarshal([]byte(cryoLLMTyped({model}, {prompt}, {schema}, {opts})), &_v); _e != nil {{ "
                     f'fmt.Fprintln(os.Stderr, "[Cryo LLM] could not read the structured reply:", _e) }}; '
@@ -2489,7 +2947,7 @@ class CodeGenGo:
         if op == '&&': return f"({l} && {r})"
         if op == '||': return f"({l} || {r})"
         if op == '??':
-            if is_optional(lt):
+            if is_optional(lt) and lt[:-1] not in _STRUCT_NAMES:
                 self._helpers.add('orptr')
                 return f"cryoOrPtr({l}, {r})"
             self._helpers.add('or')
@@ -2607,9 +3065,24 @@ class CodeGenGo:
                 return gid(bare)
         return gid(callee)
 
+    def _call_arg_go(self, callee: str, idx: int, arg: Node) -> str:
+        pt = self.te.fn_param(callee, idx)
+        if idx in self._mutated_arr_params.get(callee, ()):
+            if isinstance(arg, Identifier) and arg.name in self._cur_mut_arr_params:
+                return gid(arg.name)
+            if (isinstance(arg, Identifier) or isinstance(arg, FieldAccess)
+                    or (isinstance(arg, IndexAccess) and self.te.infer(arg.obj).endswith('[]'))):
+                return f"&{self._expr(arg)}"
+            self._helpers.add('ptr')
+            return f"cryoPtr[{go_type(pt)}]({self._expr_typed(arg, pt)})"
+        return self._expr_typed(arg, pt)
+
     def _call(self, node: CallExpr) -> str:
         c = node.callee
         a = node.args
+        if c == '__cryo_with_lock' and len(a) == 2:
+            self._helpers.add('threads')
+            return f"cryoWithLock({self._expr(a[0])}, {self._expr(a[1])})"
         # user-defined functions shadow stdlib builtins (print/len/has/keys stay reserved)
         if c in self.te._fns and c not in ('print', 'len', 'has', 'keys'):
             # 11.33 — the mangled spelling of an enum constructor. Both `Ok` and
@@ -2620,8 +3093,8 @@ class CodeGenGo:
             # "cannot convert 5 to type Result_Ok". The constructor function is
             # the bare member name, so emit that.
             callee = self._enum_ctor_name(c)
-            args = ', '.join(self._expr_typed(x, self.te.fn_param(c, i))
-                             for i, x in enumerate(a))
+            args = ', '.join(self._call_arg_go(c, i, x) for i, x in enumerate(a))
+
             return f"{callee}({args})"
         if c == 'print':
             self._imports.add('fmt')
@@ -2665,10 +3138,14 @@ class CodeGenGo:
         if c == 'to_string':
             self._helpers.add('str'); return f"cryoStr({self._expr(a[0])})"
         if c == 'to_int':
-            # string -> parse with strconv; numeric -> direct cast
-            if self.te.infer(a[0]) == 'string':
+            # string -> parse with strconv; any -> runtime type switch; numeric -> direct cast
+            at = self.te.infer(a[0])
+            if at == 'string':
                 self._helpers.add('parseint')
                 return f"cryoParseInt({self._expr(a[0])})"
+            if at in ('any', 'unknown'):
+                self._helpers.add('anytoint')
+                return f"cryoAnyToInt({self._expr(a[0])})"
             return f"int64({self._expr(a[0])})"
         if c == 'to_number':
             if self.te.infer(a[0]) == 'string':
@@ -2676,6 +3153,15 @@ class CodeGenGo:
                 return f"cryoParseNum({self._expr(a[0])})"
             return f"float64({self._expr(a[0])})"
         if c == 'len':
+            lt = self.te.infer(a[0])
+            if lt == 'string':
+                self._imports.add('unicode/utf8')
+                return f"int64(utf8.RuneCountInString({self._expr(a[0])}))"
+            if lt == 'any':
+                self._helpers.add('anylen')
+                return f"cryoAnyLen({self._expr(a[0])})"
+            return f"int64(len({self._expr(a[0])}))"
+        if c == 'byte_len' and len(a) == 1:
             return f"int64(len({self._expr(a[0])}))"
         if c == 'input':
             self._helpers.add('input')
@@ -2747,8 +3233,8 @@ class CodeGenGo:
             self._imports.add('strings')
             return f"strings.Contains({self._expr(a[0])}, {self._expr(a[1])})"
         if c == 'find' and len(a) == 2 and self.te.infer(a[0]) == 'string':
-            self._imports.add('strings')
-            return f"int64(strings.Index({self._expr(a[0])}, {self._expr(a[1])}))"
+            self._helpers.add('strfind')
+            return f"cryoStrFind({self._expr(a[0])}, {self._expr(a[1])})"
         if c == 'replace' and len(a) == 3:
             self._imports.add('strings')
             return (f"strings.ReplaceAll({self._expr(a[0])}, "
@@ -2862,6 +3348,29 @@ class CodeGenGo:
             self._helpers.add('sandbox')
             return (f"func() bool {{ cryoSandboxGuard(\"write_file()\"); "
                     f"return os.WriteFile({self._expr(a[0])}, []byte({self._expr(a[1])}), 0644) == nil }}()")
+        if c == 'append_file' and len(a) == 2:
+            self._imports.add('os')
+            self._helpers.add('sandbox')
+            return (f"func() bool {{ cryoSandboxGuard(\"append_file()\"); "
+                    f"f, err := os.OpenFile({self._expr(a[0])}, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); "
+                    f"if err != nil {{ return false }}; "
+                    f"_, werr := f.WriteString({self._expr(a[1])}); cerr := f.Close(); "
+                    f"return werr == nil && cerr == nil }}()")
+        if c == 'sha256' and len(a) == 1:
+            self._imports.update(('crypto/sha256', 'encoding/hex'))
+            return f"func() string {{ h := sha256.Sum256([]byte({self._expr(a[0])})); return hex.EncodeToString(h[:]) }}()"
+        if c == 'hmac_sha256' and len(a) == 2:
+            self._imports.update(('crypto/hmac', 'crypto/sha256', 'encoding/hex'))
+            return (f"func() string {{ m := hmac.New(sha256.New, []byte({self._expr(a[0])})); "
+                    f"m.Write([]byte({self._expr(a[1])})); return hex.EncodeToString(m.Sum(nil)) }}()")
+        if c == 'random_token' and len(a) == 1:
+            self._imports.update(('crypto/rand', 'encoding/hex'))
+            return (f"func() string {{ n := {self._expr(a[0])}; if n <= 0 {{ return \"\" }}; "
+                    f"b := make([]byte, n); if _, err := rand.Read(b); err != nil {{ panic(err) }}; "
+                    f"return hex.EncodeToString(b) }}()")
+        if c == 'typeof' and len(a) == 1:
+            self._helpers.add('jsonval')
+            return f"cryoTypeOf({self._expr(a[0])})"
         if c == 'read_file' and len(a) == 1:
             self._imports.add('os')
             # Phase 7 — this was UNGATED. Under --sandbox the VM and node
@@ -2893,6 +3402,73 @@ class CodeGenGo:
         if c == 'write_bytes' and len(a) == 2:
             self._helpers.update(('writebytes', 'sandbox'))
             return f"cryoWriteBytes({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == 'read_bytes' and len(a) == 1:
+            self._helpers.update(('readbytes', 'sandbox'))
+            return f"cryoReadBytes({self._expr(a[0])})"
+        if c == 'self_exe' and len(a) == 0:
+            self._helpers.add('selfexe')
+            return "cryoSelfExe()"
+        if c == 'run_pyro':
+            raise CodeGenGoError("run_pyro() requires the Pyro VM; use --backend pyro.")
+        if c == 'pyro_run_capture':
+            raise CodeGenGoError("pyro_run_capture() requires the Pyro VM; use --backend pyro.")
+        if c == 'pyro_call':
+            raise CodeGenGoError("pyro_call() requires the Pyro VM; use --backend pyro.")
+        if c == 'polyglot_exec' and len(a) == 3:
+            self._helpers.update(('polyglot', 'sandbox'))
+            return f"cryoPolyglotExec({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])})"
+        # ── Phase 19: OS multi-threading, channels, mutexes & atomics ──
+        if c == 'cpu_count' and len(a) == 0:
+            self._imports.add('runtime')
+            return "int64(runtime.NumCPU())"
+        if c == 'thread_spawn' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoThreadSpawn({self._expr(a[0])})"
+        if c == 'thread_join' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoThreadJoin({self._expr(a[0])})"
+        if c == 'chan_new' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoChanNew({self._expr(a[0])})"
+        if c == 'chan_send' and len(a) == 2:
+            self._helpers.add('threads')
+            return f"cryoChanSend({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == 'chan_recv' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoChanRecv({self._expr(a[0])})"
+        if c == 'chan_try_recv' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoChanTryRecv({self._expr(a[0])})"
+        if c == 'chan_close' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoChanClose({self._expr(a[0])})"
+        if c == 'mutex_new' and len(a) == 0:
+            self._helpers.add('threads')
+            return "cryoMutexNew()"
+        if c == 'mutex_lock' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoMutexLock({self._expr(a[0])})"
+        if c == 'mutex_unlock' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoMutexUnlock({self._expr(a[0])})"
+        if c == '__cryo_with_lock' and len(a) == 2:
+            self._helpers.add('threads')
+            return f"cryoWithLock({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == 'atomic_new' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoAtomicNew({self._expr(a[0])})"
+        if c == 'atomic_load' and len(a) == 1:
+            self._helpers.add('threads')
+            return f"cryoAtomicLoad({self._expr(a[0])})"
+        if c == 'atomic_store' and len(a) == 2:
+            self._helpers.add('threads')
+            return f"cryoAtomicStore({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == 'atomic_add' and len(a) == 2:
+            self._helpers.add('threads')
+            return f"cryoAtomicAdd({self._expr(a[0])}, {self._expr(a[1])})"
+        if c == 'atomic_cas' and len(a) == 3:
+            self._helpers.add('threads')
+            return f"cryoAtomicCAS({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])})"
         # ── Phase 3: Native LLM ──
         if c == 'schema_of' and len(a) == 1 and isinstance(a[0], Identifier):
             return self._json_schema(a[0].name)
@@ -2975,7 +3551,8 @@ class CodeGenGo:
                 tools_arg = "[]string{}"
             steps_arg = f"int({self._expr(a[3])})" if len(a) > 3 else "8"
             return f"cryoAgent({model}, {prompt}, {tools_arg}, {steps_arg})"
-        args = ', '.join(self._expr(x) for x in a)
+        var_pts = _fn_param_types(self.te.get(c))
+        args = ', '.join(self._expr_typed(x, var_pts[i]) if i < len(var_pts) else self._expr(x) for i, x in enumerate(a))
         return f"{gid(c)}({args})"
 
     def _method(self, node: MethodCallExpr) -> str:
@@ -2997,8 +3574,20 @@ class CodeGenGo:
             return f"{obj}[{s}:{e}]"
         if m == 'pop_last':
             return f"{obj}[len({obj})-1]"
+        # A function-typed struct field called directly (`m.rotear(r)`): Go
+        # exports struct fields, so the field is `Rotear`, not `rotear`
+        # (ESCOPO L-16 of the EMP project).
+        if self._is_fn_field(m):
+            return f"{obj}.{go_field(m)}({', '.join(args)})"
         # fallback: unknown method
         return f"{obj}.{gid(m)}({', '.join(args)})"
+
+    def _is_fn_field(self, name: str) -> bool:
+        for fields in self.te._structs.values():
+            ft = (fields.get(name) or '').replace(' ', '')
+            if ft.startswith('fn(') or ft.startswith('(fn('):
+                return True
+        return False
 
     def _stmt_call(self, node) -> str:
         """Call in statement position (handles push -> append)."""

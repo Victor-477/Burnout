@@ -301,7 +301,7 @@ class TypeEnv:
             if c in ('to_string', 'input', 'upper', 'lower', 'trim', 'substr',
                      'repeat', 'pad_start', 'pad_end', 'replace', 'join'):
                 return 'string'
-            if c in ('to_int', 'len', 'sign', 'gcd', 'find', 'count',
+            if c in ('to_int', 'len', 'byte_len', 'sign', 'gcd', 'find', 'count',
                      'index_of'):
                 return 'int'
             if c in ('has', 'starts_with', 'ends_with', 'contains'):
@@ -478,7 +478,7 @@ class CodeGenCpp:
             lines += ["// ── module state ──", ""] + self._globals + [""]
         if self._fns:
             lines += self._fns + [""]
-        lines += ["int main() {"] + self._main + ["    return 0;", "}", ""]
+        lines += ["int main() {", "  try {"] + self._main + ["    return 0;", "  } catch (const cryo::Thrown& _e) { cryo::abort_with(_e.value); }", "}", ""]
         return '\n'.join(lines)
 
     # ── statements ───────────────────────────────────────────
@@ -509,6 +509,7 @@ class CodeGenCpp:
         elif isinstance(node, Library):             self._library(node)
         elif isinstance(node, ForeignBlock):        self._foreign(node)
         elif isinstance(node, IndexAssignment):     self._index_assign(node)
+        elif isinstance(node, FieldAssignment):     self._field_assign(node)
         elif isinstance(node, SkillDecl):
             self._err("'skill' (the LLM layer) is not supported in the C++ "
                       "backend; use --backend go.")
@@ -907,6 +908,10 @@ class CodeGenCpp:
             return f"{cppid(node.name)} {node.op} {self._expr(node.value)}"
         if isinstance(node, Increment):
             return f"{cppid(node.name)}{node.op}"
+        if isinstance(node, FieldAssignment):
+            ot = self.te.infer(node.obj)
+            ft = self.te.struct_field(ot, node.field)
+            return f"{self._expr(node.obj)}->{cppid(node.field)} = {self._expr_typed(node.value, ft)}"
         return self._expr(node)
 
     def _foreach(self, n: ForEach):
@@ -1043,6 +1048,11 @@ class CodeGenCpp:
             self._emit(f"cryo::map_set({obj}, {idx}, {val});")
         else:
             self._emit(f"cryo::set_at({obj}, {idx}, {val});")
+
+    def _field_assign(self, n: FieldAssignment):
+        ot = self.te.infer(n.obj)
+        ft = self.te.struct_field(ot, n.field)
+        self._emit(f"{self._expr(n.obj)}->{cppid(n.field)} = {self._expr_typed(n.value, ft)};")
 
     def _import(self, n: Import):
         self._emit(f"// [Cryo] import >{n.lang}<")
@@ -1340,6 +1350,8 @@ class CodeGenCpp:
             return E(0) if t == 'number' else f"((double)({E(0)}))"
         if c == 'len' and len(a) == 1:
             return f"cryo::len({E(0)})"
+        if c == 'byte_len' and len(a) == 1:
+            return f"cryo::byte_len({E(0)})"
 
         # ── math ──
         if c == 'abs' and len(a) == 1:

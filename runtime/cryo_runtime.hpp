@@ -222,12 +222,16 @@ struct Thrown {
 
 // ── integer arithmetic ──
 
+inline void fault(const std::string& msg) { throw Thrown(msg); }
+
 inline int64_t idiv(int64_t a, int64_t b) {
-    if (b == 0) abort_with("[Cryo Security] DivByZero: integer division");
+    if (b == 0) fault("[Cryo Security] DivByZero: integer division");
+    if (a == INT64_MIN && b == -1) fault("[Cryo Security] Overflow: INT64_MIN / -1");
     return a / b;
 }
 inline int64_t imod(int64_t a, int64_t b) {
-    if (b == 0) abort_with("[Cryo Security] DivByZero: integer division");
+    if (b == 0) fault("[Cryo Security] DivByZero: modulo");
+    if (a == INT64_MIN && b == -1) return 0;
     return a % b;
 }
 
@@ -238,7 +242,7 @@ template <class T> T& at(const Arr<T>& a, int64_t i) {
         std::ostringstream o;
         o << "[Cryo Security] IndexError: index " << i << " out of bounds (len="
           << (a ? a->size() : 0) << ")";
-        abort_with(o.str());
+        fault(o.str());
     }
     return (*a)[static_cast<size_t>(i)];
 }
@@ -249,19 +253,43 @@ template <class T> void set_at(const Arr<T>& a, int64_t i, const T& v) {
     if (!a || i < 0 || static_cast<size_t>(i) >= a->size()) {
         std::ostringstream o;
         o << "[Cryo Security] IndexError: index " << i << " out of bounds";
-        abort_with(o.str());
+        fault(o.str());
     }
     (*a)[static_cast<size_t>(i)] = v;
 }
 
+inline size_t utf8_step(const std::string& s, size_t pos) {
+    unsigned char c = static_cast<unsigned char>(s[pos]);
+    if (c < 0x80) return 1;
+    size_t n = 1;
+    if      ((c & 0xE0) == 0xC0) n = 2;
+    else if ((c & 0xF0) == 0xE0) n = 3;
+    else if ((c & 0xF8) == 0xF0) n = 4;
+    if (pos + n > s.size()) n = 1;
+    return n;
+}
+
+inline int64_t utf8_char_len(const std::string& s, size_t limit) {
+    int64_t n = 0;
+    for (size_t i = 0; i < limit; ) { i += utf8_step(s, i); ++n; }
+    return n;
+}
+
 inline std::string char_at(const std::string& s, int64_t i) {
-    if (i < 0 || static_cast<size_t>(i) >= s.size())
-        abort_with("[Cryo Security] IndexError: string index out of bounds");
-    return std::string(1, s[static_cast<size_t>(i)]);
+    if (i >= 0) {
+        int64_t ci = 0;
+        for (size_t bp = 0; bp < s.size(); ) {
+            size_t step = utf8_step(s, bp);
+            if (ci == i) return s.substr(bp, step);
+            bp += step; ++ci;
+        }
+    }
+    fault("[Cryo Security] IndexError: string index out of bounds");
+    return "";
 }
 
 template <class T> T unwrap(const std::shared_ptr<T>& p) {
-    if (!p) abort_with("[Cryo Security] unwrap of null value");
+    if (!p) fault("[Cryo Security] unwrap of null value");
     return *p;
 }
 
@@ -295,6 +323,9 @@ template <class K, class V> int64_t len(const Map<K, V>& m) {
     return m ? static_cast<int64_t>(m->size()) : 0;
 }
 inline int64_t len(const std::string& s) {
+    return utf8_char_len(s, s.size());
+}
+inline int64_t byte_len(const std::string& s) {
     return static_cast<int64_t>(s.size());
 }
 
@@ -326,11 +357,59 @@ inline double to_num(const std::string& s) {
 
 // ── strings ──
 
-inline std::string upper(std::string s) {
+inline uint32_t cp_case(uint32_t cp, bool up) {
+    if (up) {
+        if (cp >= 'a' && cp <= 'z') return cp - 32;
+        if ((cp >= 0x00E0 && cp <= 0x00F6) || (cp >= 0x00F8 && cp <= 0x00FE)) return cp - 0x20;
+        if (cp == 0x00FF) return 0x0178;
+        if ((cp >= 0x0100 && cp <= 0x012F) || (cp >= 0x0132 && cp <= 0x0137) || (cp >= 0x014A && cp <= 0x0177)) return (cp & 1) ? cp - 1 : cp;
+        if ((cp >= 0x0139 && cp <= 0x0148) || (cp >= 0x0179 && cp <= 0x017E)) return (cp & 1) ? cp : cp - 1;
+        if ((cp >= 0x03B1 && cp <= 0x03C1) || (cp >= 0x03C3 && cp <= 0x03CB)) return cp - 0x20;
+        if (cp == 0x03C2) return 0x03A3;
+        if (cp >= 0x0430 && cp <= 0x044F) return cp - 0x20;
+        if (cp == 0x0451) return 0x0401;
+    } else {
+        if (cp >= 'A' && cp <= 'Z') return cp + 32;
+        if ((cp >= 0x00C0 && cp <= 0x00D6) || (cp >= 0x00D8 && cp <= 0x00DE)) return cp + 0x20;
+        if (cp == 0x0178) return 0x00FF;
+        if ((cp >= 0x0100 && cp <= 0x012F) || (cp >= 0x0132 && cp <= 0x0137) || (cp >= 0x014A && cp <= 0x0177)) return (cp & 1) ? cp : cp + 1;
+        if ((cp >= 0x0139 && cp <= 0x0148) || (cp >= 0x0179 && cp <= 0x017E)) return (cp & 1) ? cp + 1 : cp;
+        if ((cp >= 0x0391 && cp <= 0x03A1) || (cp >= 0x03A3 && cp <= 0x03AB)) return cp + 0x20;
+        if (cp >= 0x0410 && cp <= 0x042F) return cp + 0x20;
+        if (cp == 0x0401) return 0x0451;
+    }
+    return cp;
+}
+
+inline std::string str_case(const std::string& s, bool up) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ) {
+        unsigned char b0 = static_cast<unsigned char>(s[i]);
+        if ((b0 & 0x80) == 0) {
+            out.push_back(static_cast<char>(cp_case(b0, up)));
+            i += 1;
+        } else if ((b0 & 0xE0) == 0xC0 && i + 1 < s.size() && (static_cast<unsigned char>(s[i + 1]) & 0xC0) == 0x80) {
+            uint32_t cp = ((static_cast<uint32_t>(b0 & 0x1F) << 6) | static_cast<uint32_t>(static_cast<unsigned char>(s[i + 1]) & 0x3F));
+            cp = cp_case(cp, up);
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            i += 2;
+        } else {
+            out.push_back(static_cast<char>(b0));
+            i += 1;
+        }
+    }
+    return out;
+}
+
+inline std::string upper(std::string s) { return str_case(s, true); }
+inline std::string _unused_upper(std::string s) {
     for (size_t i = 0; i < s.size(); ++i) s[i] = std::toupper((unsigned char)s[i]);
     return s;
 }
-inline std::string lower(std::string s) {
+inline std::string lower(std::string s) { return str_case(s, false); }
+inline std::string _unused_lower(std::string s) {
     for (size_t i = 0; i < s.size(); ++i) s[i] = std::tolower((unsigned char)s[i]);
     return s;
 }
@@ -348,7 +427,7 @@ inline bool contains(const std::string& s, const std::string& sub) {
 }
 inline int64_t find(const std::string& s, const std::string& sub) {
     size_t p = s.find(sub);
-    return p == std::string::npos ? -1 : static_cast<int64_t>(p);
+    return p == std::string::npos ? -1 : utf8_char_len(s, p);
 }
 inline bool starts_with(const std::string& s, const std::string& p) {
     return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
@@ -362,30 +441,42 @@ inline std::string repeat(const std::string& s, int64_t n) {
     for (int64_t i = 0; i < n; ++i) out += s;
     return out;
 }
-inline std::string pad_start(const std::string& s, int64_t w, const std::string& p) {
-    if (p.empty() || static_cast<int64_t>(s.size()) >= w) return s;
-    std::string fill;
-    while (static_cast<int64_t>(fill.size() + s.size()) < w) fill += p;
-    return fill.substr(0, static_cast<size_t>(w - (int64_t)s.size())) + s;
-}
-inline std::string pad_end(const std::string& s, int64_t w, const std::string& p) {
-    if (p.empty() || static_cast<int64_t>(s.size()) >= w) return s;
-    std::string out = s;
-    while (static_cast<int64_t>(out.size()) < w) out += p;
-    return out.substr(0, static_cast<size_t>(w));
-}
 inline std::string substr(const std::string& s, int64_t start, int64_t n) {
     if (start < 0) start = 0;
-    if (start > (int64_t)s.size()) start = (int64_t)s.size();
-    int64_t end = start + (n < 0 ? 0 : n);
-    if (end > (int64_t)s.size()) end = (int64_t)s.size();
-    return s.substr((size_t)start, (size_t)(end - start));
+    if (n == 0) return "";
+    size_t bs = s.size(), be = s.size();
+    int64_t ci = 0, taken = 0;
+    bool started = false;
+    for (size_t bp = 0; bp < s.size(); ) {
+        if (!started && ci == start) { bs = bp; started = true; if (n < 0) { be = s.size(); break; } }
+        if (started && n > 0) { if (taken == n) { be = bp; break; } ++taken; }
+        bp += utf8_step(s, bp); ++ci;
+    }
+    if (!started || bs >= be) return "";
+    return s.substr(bs, be - bs);
 }
 inline std::string slice_str(const std::string& s, int64_t a, int64_t b) {
     if (a < 0) a = 0;
-    if (b > (int64_t)s.size()) b = (int64_t)s.size();
-    if (b < a) b = a;
-    return s.substr((size_t)a, (size_t)(b - a));
+    if (b <= a) return "";
+    return substr(s, a, b - a);
+}
+inline std::string pad_start(const std::string& s, int64_t w, const std::string& p) {
+    int64_t sc = len(s), pc = len(p);
+    if (pc == 0 || sc >= w) return s;
+    int64_t need = w - sc;
+    std::string fill;
+    while (len(fill) + pc <= need) fill += p;
+    if (len(fill) < need) fill += substr(p, 0, need - len(fill));
+    return fill + s;
+}
+inline std::string pad_end(const std::string& s, int64_t w, const std::string& p) {
+    int64_t sc = len(s), pc = len(p);
+    if (pc == 0 || sc >= w) return s;
+    int64_t need = w - sc;
+    std::string fill;
+    while (len(fill) + pc <= need) fill += p;
+    if (len(fill) < need) fill += substr(p, 0, need - len(fill));
+    return s + fill;
 }
 inline std::string replace_all(const std::string& s, const std::string& old,
                                const std::string& rep) {

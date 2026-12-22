@@ -216,7 +216,13 @@ def test_api(app):
 
 def test_persistence(workdir, port):
     """Restart the process — on the OTHER engine — and re-read the data."""
-    engine = CVM if os.path.isfile(CVM) else GOVM
+    rt_c = os.path.join(ROOT, 'Pyro', 'vm', 'pyro_runtime.c')
+    cvm_fresh = (os.path.isfile(CVM)
+                 and (not os.path.isfile(rt_c)
+                      or os.path.getmtime(CVM) >= os.path.getmtime(rt_c)))
+    if os.path.isfile(CVM) and not cvm_fresh:
+        print("  SKIP  no C toolchain — build/pyrovm_c.exe is older than pyro_runtime.c; restarting on Go VM")
+    engine = CVM if cvm_fresh else GOVM
     label = "the C VM" if engine == CVM else "the Go VM"
 
     app = App(workdir, port, engine)

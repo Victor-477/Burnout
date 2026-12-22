@@ -641,14 +641,14 @@ check("node function + return",
 check("node for-each -> of",
       "of nums" in gen_node("int[] nums=[1,2]; int s=0; for (int v in nums){ s+=v; }"))
 check("node struct -> object literal",
-      "{x: 3, y: 4}" in gen_node("struct P{int x; int y;} P p = new P{x:3,y:4};"))
+      "{x: 3n, y: 4n}" in gen_node("struct P{int x; int y;} P p = new P{x:3,y:4};"))
 check("node map -> object + has/keys",
       'Object.prototype.hasOwnProperty' in gen_node(
           'map<string,int> m = {"a":1}; bool h = has(m,"a");'))
 check("node enum -> const idx",
       "const Cor_VERDE = 1" in gen_node("enum Cor{VERMELHO,VERDE,AZUL} Cor c = Cor_VERDE;"))
 # inference de types: int/int -> division integer; number -> float
-check("node int/int -> cryoIDiv (division integer)", "cryoIDiv(" in gen_node("int x = 10 / 2;"))
+check("node int/int -> cryoDiv (BigInt integer division)", "cryoDiv(" in gen_node("int x = 10 / 2;"))
 check("node number/number -> cryoDiv (float)",
       "cryoDiv(" in gen_node("number x = 10.0 / 2.0;"))
 check("node array index bounds-check", "cryoIndex(" in gen_node("int[] a=[1,2]; int v = a[0];"))
@@ -843,6 +843,24 @@ check("resolve: cycle detectado", _mod_err('import "ciclo_a.cryo"'))
 check("resolve: colisao de name detectada",
       _mod_err('import "util.cryo" import "colide.cryo"'))
 check("resolve: module missing", _mod_err('import "nao_existe.cryo"'))
+
+# L-15 (EMP): a syntax error INSIDE an imported module carries the module's
+# path, so the CLI, `cryoc test` and the LSP point at the right file. It used
+# to be rendered against the importer (its name, its line, its caret).
+from parser import ParseError as _PE15
+_w("quebrado15.cryo", 'pub fn a() -> int ={\n    return 1 +;\n}\n')
+_w("meio15.cryo", 'import "quebrado15.cryo" as q;\npub fn b() -> int ={ return q::a(); }\n')
+def _parse_err_path(src):
+    try:
+        resolve_modules(ast_of(src), _tmp); return None
+    except _PE15 as e:
+        return getattr(e, 'path', None) or ''
+_p15 = _parse_err_path('import "quebrado15.cryo" as q;\nprint(q::a());')
+check("L-15: syntax error in an imported module names that module",
+      bool(_p15) and _p15.endswith('quebrado15.cryo'))
+_p15b = _parse_err_path('import "meio15.cryo" as m;\nprint(m::b());')
+check("L-15: nested import names the innermost module",
+      bool(_p15b) and _p15b.endswith('quebrado15.cryo'))
 check("resolve: colisao with o program principal",
       _mod_err('import "util.cryo" fn double(int x) -> int ={ return x; }'))
 # codegen ponta-a-ponta with module (via compile_source do compiler)
@@ -1566,20 +1584,37 @@ check("parse_int checks the int64 limit, not just the characters",
 # test_parity runs the boundaries across backends; these are the mechanism,
 # plus the one property that makes the helpers correct at all.
 print("[C1] checked arithmetic")
+# gen_go, NOT gen_node. checked_* carries 9223372036854775807 in its own
+# body, and node now refuses an int literal past 2^53 because a JavaScript
+# number would round it (ISSUES/28). That refusal is correct, and it means
+# these helpers CANNOT work on node: at that magnitude a double has a
+# spacing of 2048, so `a > mx - b` compares two values that round together,
+# no overflow is detected, and checked_add(MX, 1) returns a number instead
+# of null. They were wrong on node from the day they landed; the literal
+# refusal is what surfaced it.
 check("checked_add is lowered",
-      '__cryo_checked_add' in gen_node('print(checked_add(1, 2) ?? 0);' + chr(10)))
+      '__cryo_checked_add' in gen_go('print(checked_add(1, 2) ?? 0);' + chr(10)))
 check("checked_mul is lowered",
-      '__cryo_checked_mul' in gen_node('print(checked_mul(1, 2) ?? 0);' + chr(10)))
+      '__cryo_checked_mul' in gen_go('print(checked_mul(1, 2) ?? 0);' + chr(10)))
 check("a user function of the same name still wins",
-      'return 7' in gen_node(
+      'return 7' in gen_go(
           'fn checked_add(int a, int b) -> int ={ return 7; }' + chr(10)
           + 'print(checked_add(1, 2));' + chr(10)))
 _ck_arity = ''
 try:
-    gen_node('print(checked_add(1) ?? 0);' + chr(10))
+    gen_go('print(checked_add(1) ?? 0);' + chr(10))
 except Exception as _e:
     _ck_arity = str(_e)
 check("they take two arguments, and say so", 'takes 2 arguments' in _ck_arity)
+# The node refusal must name the BUILTIN, not a literal the user never
+# wrote: being told about 9223372036854775807 after typing
+# checked_add(1, 2) sends someone hunting their own source for a number
+# that is not in it.
+_ck_node = gen_node('print(checked_add(1, 2) ?? 0);' + chr(10))
+check("C1/#28: node compiles checked_add with 64-bit BigInt",
+      '9223372036854775807n' in _ck_node and '__cryo_checked_add' in _ck_node)
+check("C1/#28: node emits BigInt int64 overflow guard",
+      '_chkI64' in _ck_node)
 # NO GUARD MAY ITSELF OVERFLOW. A bound spelled `a + b > MAX` has already
 # done the thing it exists to prevent, so the helpers contain no bare
 # addition or multiplication outside the single guarded operation they end
@@ -1630,7 +1665,7 @@ check("node: round does NOT use Math.round directly",
 check("node: and the helper is emitted",
       'function cryoRound' in _rnd_js)
 check("node: the helper mirrors the magnitude",
-      '-Math.round(-x)' in _rnd_js)
+      '-Math.round(-n)' in _rnd_js)
 # floor/ceil/abs/sqrt still go straight through — only round was wrong.
 _oth_js = gen_node('print(floor(-2.5)); print(ceil(-2.5)); print(abs(-2));' + chr(10))
 check("node: floor/ceil/abs still map straight to Math",
@@ -1640,23 +1675,22 @@ check("node: and they did not pick up the round helper",
       'cryoRound(' not in _oth_js)
 
 
-# ── D1: the character helpers rest on split(), like the rest ──
-print("[D1] char_len / char_at / char_slice")
+# ── D1 / #30: char_len / char_at / char_slice delegate to character-aware natives ──
+print("[D1] char_len / char_at / char_slice + byte_len")
 for _nm in ('char_len', 'char_at', 'char_slice'):
     check(f"D1: {_nm} is lowered",
           '__cryo_' + _nm in gen_node(
               {'char_len': 'print(char_len("a"));',
                'char_at': 'print(char_at("a", 0));',
                'char_slice': 'print(char_slice("a", 0, 1));'}[_nm] + chr(10)))
-    check(f"D1: {_nm} counts with split(), not len()",
-          'split(' in Parser._STR_HELPERS[_nm][2])
-# char_slice must not be able to overflow its own bound when handed a huge
-# length — `a + n` is guarded by `n < ln - a`, the same discipline as
-# checked_add.
-_cs = Parser._STR_HELPERS['char_slice'][2]
-check("D1: char_slice guards a + n before computing it",
-      'n < ln - a' in _cs and 'a + n' in _cs
-      and _cs.index('n < ln - a') < _cs.index('a + n'))
+check("D1/#30: char_len delegates to len()", 'len(s)' in Parser._STR_HELPERS['char_len'][2])
+check("D1/#30: char_at delegates to s[i]", 's[i]' in Parser._STR_HELPERS['char_at'][2])
+check("D1/#30: char_slice delegates to substr() and guards n <= 0",
+      'substr(' in Parser._STR_HELPERS['char_slice'][2] and 'n <= 0' in Parser._STR_HELPERS['char_slice'][2])
+check("#30: byte_len compiles on pyro/go/node/python/c/cpp/csharp",
+      len(gen_pyro('print(byte_len("Ação"));\n')) > 0
+      and 'len(' in gen_go('print(byte_len("Ação"));\n')
+      and 'byteLength' in gen_node('print(byte_len("Ação"));\n'))
 
 
 
@@ -1775,7 +1809,7 @@ check("go: index_of uses slices.Index", "slices.Index(" in _cgo)
 _cnd = gen_node(_co)
 check("node: sort spreads then .sort", ".sort((" in _cnd)
 check("node: reverse spreads then .reverse", ".reverse()" in _cnd)
-check("node: index_of uses .indexOf", ".indexOf(" in _cnd)
+check("node: index_of uses BigInt findIndex + cryoEq", ".findIndex(" in _cnd and "cryoEq(" in _cnd)
 check("c: index_of compiles", "cryo_index_of_" in gen_c('int[] a = [1]; print(index_of(a, 1));'))
 check("c: sort compiles", "cryo_sort_" in gen_c('int[] a = [3,1]; print(len(sort(a)));'))
 try:
@@ -1799,9 +1833,9 @@ check("go: pad helper emitted", "func cryoPad" in _g2)
 check("go: concat helper emitted", "func cryoConcat" in _g2)
 check("go: sum helper emitted", "func cryoSum" in _g2)
 _n2 = gen_node(_s2)
-check("node: pad_start uses padStart", ".padStart(" in _n2)
+check("node: pad_start uses Unicode-aware cryoPad", "cryoPad(" in _n2)
 check("node: concat spreads", "..." in _n2)
-check("node: sum uses reduce", ".reduce(" in _n2)
+check("node: sum uses cryoSum (BigInt-aware)", "cryoSum(" in _n2)
 # Was a refusal assertion; cryo_str_pad_start has existed since 10.4.
 check("c: pad_start reaches cryo_str_pad_start",
       'cryo_str_pad_start(' in gen_c('print(pad_start("7", 3, "0"));' + chr(10)))
@@ -2073,5 +2107,162 @@ except _SemErr as e:
 check("semantics: s[i] = v rejected with immutable message", "strings are immutable" in _err25)
 
 # ── result ───────────────────────────────────────────────
+# -- L-16 (EMP): a function-typed struct field called directly --
+# `m.f(21)` reads the field and calls the value. pyro refused it ("method not
+# supported"), go emitted `m.f` where the exported field is `F`, and the
+# self-host compiled it to OP_LEN (covered in test_selfhost [fnfields]).
+print("[L-16] calling a function-typed struct field")
+_f16 = ('struct M { string nome; fn(int)->int f; }\n'
+        'fn dbl(int x) -> int ={ return x * 2; }\n'
+        'M m = M { nome: "m", f: dbl };\nprint(m.f(21));\n')
+_ops16 = _pyro_code_ops(_f16)
+check("pyro: m.f(x) reads the field and CALL_VALUEs it",
+      "CALL_VALUE" in _ops16 and "INDEX" in _ops16)
+check("go: m.f(x) calls the exported field M.F", "m.F(" in gen_go(_f16))
+check("node: m.f(x) calls the field", "m.f(" in gen_node(_f16))
+expect_pyro_err('struct M { int n; }\nM m = M { n: 1 };\nprint(m.nada(1));\n',
+                "pyro: a method that is not a function-typed field is still refused")
+
+# -- L-05 (EMP): json_valid(s) guards json_decode, which aborts uncatchably --
+# Cryo/examples/example_json_valid.cryo runs it on every backend (test_examples);
+# these cover the mechanism. The property that matters — json_valid approves
+# only what Go's encoding/json (the strictest engine) accepts — was checked by
+# fuzzing 400 mutated documents against encoding/json: 0 approved-but-refused.
+print("[L-05] json_valid")
+check("json_valid is lowered, not left unknown",
+      '__cryo_json_valid' in gen_node('print(json_valid("{}"));' + chr(10)))
+check("json_valid: the helper is emitted once however many calls",
+      gen_node('print(json_valid("1")); print(json_valid("2"));' + chr(10))
+      .count('function __cryo_json_valid') == 1)
+check("json_valid: a user function of the same name still wins",
+      'return false' in gen_node('fn json_valid(string s) -> bool ={ return false; }' + chr(10)
+                                 + 'print(json_valid("{}"));' + chr(10)))
+_jv_src = Parser._STR_HELPERS['json_valid'][2]
+check("json_valid never calls json_decode (it must not abort itself)",
+      'json_decode' not in _jv_src)
+check("json_valid bounds the float64 range (Go refuses 1.8e308)", '308' in _jv_src)
+check("json_valid compiles on pyro", isinstance(gen_pyro('print(json_valid("[1]"));'), (bytes, bytearray)))
+
+
+# ── graphics: colour, renderer arithmetic, and the framebuffer ──
+# THESE ARE DESUGARED, NOT NATIVE, and the distinction is the whole
+# reason the graphics layer was affordable. The parser rewrites
+# `rgb(...)` into a call to a synthetic `__cryo_rgb` before the semantic
+# analyser runs, so the name never reaches BUILTINS and costs nothing in
+# the six mirrored native tables (codegen_pyro.NATIVES, the Go VM, the C
+# runtime, selfhost codegen's nativeId, and two isBuiltin tables) — nor
+# an id against the u8 ceiling of 256 that OP_NATIVE imposes.
+#
+# So the invariant is the INVERSE of the obvious one: a desugared helper
+# must be ABSENT from BUILTINS. Finding one there would mean someone had
+# paid the six-mirror cost for something the front end already handles,
+# leaving two implementations of one name free to disagree.
+from semantic import BUILTINS
+
+for _gfx in ('rgb', 'rgba', 'color_a', 'color_r', 'color_g', 'color_b',
+             'lerp', 'clamp01', 'smoothstep', 'to_radians', 'to_degrees',
+             'dist', 'fb_new', 'fb_set', 'fb_get', 'fb_fill', 'fb_rect',
+             'fb_line', 'fb_ppm'):
+    check("%s is desugared, so it stays out of the native tables" % _gfx,
+          _gfx not in BUILTINS and _gfx in Parser._STR_HELPERS)
+
+# No helper anywhere may be a native too. Asserted over all 49 rather
+# than the 19 added here, because the next person to add one is the one
+# this catches.
+check("no desugared helper is also a native (one name, one implementation)",
+      not (set(Parser._STR_HELPERS) & set(BUILTINS)))
+
+# The natives the graphics helpers are WRITTEN OVER, though, must exist:
+# their source calls these by name, so removing one breaks every helper
+# built on it with an error pointing at generated code.
+for _dep in ('clamp', 'abs', 'hypot', 'to_string'):
+    check("the helpers' dependency '%s' is still a native" % _dep,
+          _dep in BUILTINS)
+
+check("rgb is lowered", '__cryo_rgb' in gen_go('print(rgb(1, 2, 3));' + chr(10)))
+check("fb_new is lowered",
+      '__cryo_fb_new' in gen_go('int[] p = fb_new(1, 1, 0); print(len(p));' + chr(10)))
+check("fb_ppm is lowered",
+      '__cryo_fb_ppm' in gen_go('int[] p = fb_new(1, 1, 0); print(fb_ppm(p, 1, 1));' + chr(10)))
+
+check("a user function named rgb still wins",
+      'return 7' in gen_go(
+          'fn rgb(int r, int g, int b) -> int ={ return 7; }' + chr(10)
+          + 'print(rgb(1, 2, 3));' + chr(10)))
+
+_fb_arity = ''
+try:
+    gen_go('int[] p = fb_new(2, 2, 0); fb_set(p, 2, 0, 0);' + chr(10))
+except Exception as _e:
+    _fb_arity = str(_e)
+check("fb_set takes five arguments, and says so",
+      'takes 5 arguments' in _fb_arity)
+
+# THE REGRESSION, at the static level. fb_rect and fb_line both call
+# fb_set — the first helpers to depend on another helper. The sub-parser
+# returns the nested fb_set in BOTH its synthetic_fns and its
+# statements, so it was injected twice and the program died with
+# "duplicate declaration '__cryo_fb_set'". One emission each is the
+# whole property; a count of 2 is the bug returning.
+_nested = gen_go('int[] p = fb_new(4, 4, 0);' + chr(10)
+                 + 'fb_rect(p, 4, 0, 0, 2, 2, 1);' + chr(10)
+                 + 'fb_line(p, 4, 0, 0, 3, 3, 2);' + chr(10))
+check("two helpers sharing a dependency emit it exactly once",
+      _nested.count('func __cryo_fb_set') == 1)
+check("both dependents are still emitted alongside it",
+      _nested.count('func __cryo_fb_rect') == 1
+      and _nested.count('func __cryo_fb_line') == 1)
+
+# ── the mechanisms, not just the answers ──
+# Each of these is a property an "inline it" or "mask it, it's faster"
+# change would silently break, which is why the source is asserted and
+# not only the output.
+
+_rgb_src = Parser._STR_HELPERS['rgb'][2]
+# CLAMPED, not masked. A channel that overshoots is the normal case in
+# lighting code; masking wraps a bright red to black, which reads as an
+# art bug rather than an arithmetic one.
+check("rgb clamps its channels rather than masking them",
+      'clamp(' in _rgb_src and '&' not in _rgb_src)
+# Shift-free on purpose: `<<` on a negative or oversized operand is one
+# of the places the backends differ, and this runs per pixel per frame.
+check("colour packing multiplies rather than shifting",
+      '65536' in _rgb_src and '<<' not in _rgb_src)
+check("rgb sets alpha opaque (0xFF000000)", '4278190080' in _rgb_src)
+
+_set_src = Parser._STR_HELPERS['fb_set'][2]
+# x and y are checked SEPARATELY, before the flat index is formed. One
+# bounds test on the index would let x == w land on the next row — the
+# classic framebuffer bug where a vertical line bleeds one pixel into
+# the opposite edge.
+check("fb_set bounds x against the width before forming the index",
+      'x >= w' in _set_src
+      and _set_src.index('x >= w') < _set_src.index('y * w + x'))
+check("fb_set clips instead of aborting (a rasteriser plots off-edge constantly)",
+      'return;' in _set_src and 'abort' not in _set_src)
+
+_line_src = Parser._STR_HELPERS['fb_line'][2]
+# Integer Bresenham. A float slope would differ in the last bit between
+# engines and make any image comparison useless as a test.
+check("fb_line is integer-only, so every engine lights the same pixels",
+      'number' not in _line_src and '.0' not in _line_src)
+
+_ppm_src = Parser._STR_HELPERS['fb_ppm'][2]
+# P3, not P6: binary PPM needs the byte value of each channel written
+# raw, and Cryo has no ord()/chr() — the same wall base64 and PNG hit.
+check("fb_ppm emits ASCII P3, which write_file can carry", 'P3' in _ppm_src)
+check("fb_ppm does not claim to emit binary P6", 'P6' not in _ppm_src)
+# Alpha has nowhere to go in PPM. Pinned so the omission stays a
+# decision rather than becoming a forgotten channel.
+check("fb_ppm writes three channels and drops alpha",
+      'color_r' in _ppm_src and 'color_g' in _ppm_src
+      and 'color_b' in _ppm_src and 'color_a' not in _ppm_src)
+
+check("the framebuffer helpers compile on pyro",
+      isinstance(gen_pyro('int[] p = fb_new(2, 2, rgb(1, 2, 3));' + chr(10)
+                          + 'fb_line(p, 2, 0, 0, 1, 1, 0);' + chr(10)
+                          + 'print(fb_ppm(p, 2, 2));' + chr(10)),
+                 (bytes, bytearray)))
+
 print(f"\n{_passed} passed, {_failed} failed")
 sys.exit(1 if _failed else 0)

@@ -265,7 +265,7 @@ class TypeEnv:
                      'repeat', 'pad_start', 'pad_end', 'replace', 'join',
                      'read_file', 'env'):
                 return 'string'
-            if c in ('to_int', 'len', 'sign', 'gcd', 'find', 'count',
+            if c in ('to_int', 'len', 'byte_len', 'sign', 'gcd', 'find', 'count',
                      'index_of'):
                 return 'int'
             if c in ('has', 'starts_with', 'ends_with', 'contains',
@@ -430,7 +430,7 @@ class CodeGenCSharp:
             lines += ["    // ── module state ──"] + self._fields + [""]
         if self._fns:
             lines += self._fns + [""]
-        lines += ["    public static void Main() {"] + self._main + ["    }", "}", ""]
+        lines += ["    public static void Main() {", "        try {"] + self._main + ["        } catch (CryoThrow _e) { Cryo.AbortV(_e.Value); }", "    }", "}", ""]
         return '\n'.join(lines)
 
     # ── statements ───────────────────────────────────────────
@@ -461,6 +461,7 @@ class CodeGenCSharp:
         elif isinstance(node, Library):             self._library(node)
         elif isinstance(node, ForeignBlock):        self._foreign(node)
         elif isinstance(node, IndexAssignment):     self._index_assign(node)
+        elif isinstance(node, FieldAssignment):     self._field_assign(node)
         elif isinstance(node, SkillDecl):
             self._err("'skill' (the LLM layer) is not supported in the C# "
                       "backend; use --backend go.")
@@ -487,7 +488,8 @@ class CodeGenCSharp:
         parts = ' + ", " + '.join(
             f'"{f.name}: " + Cryo.Str({csid(f.name)})' for f in n.fields)
         self._emit("    public override string ToString() {")
-        self._emit(f'        return "{{" + {parts or '""'} + "}}";')
+        body = parts or '""'
+        self._emit(f'        return "{{" + {body} + "}}";')
         self._emit("    }")
         self._emit("}")
         self._emit()
@@ -638,6 +640,10 @@ class CodeGenCSharp:
             return f"{csid(node.name)} {node.op} {self._expr(node.value)}"
         if isinstance(node, Increment):
             return f"{csid(node.name)}{node.op}"
+        if isinstance(node, FieldAssignment):
+            ot = self.te.infer(node.obj)
+            ft = self.te.struct_field(ot, node.field)
+            return f"{self._expr(node.obj)}.{csid(node.field)} = {self._expr_typed(node.value, ft)}"
         return self._expr(node)
 
     def _foreach(self, n: ForEach):
@@ -772,6 +778,11 @@ class CodeGenCSharp:
             self._emit(f"{obj}[{idx}] = {val};")
         else:
             self._emit(f"Cryo.SetAt({obj}, {idx}, {val});")
+
+    def _field_assign(self, n: FieldAssignment):
+        ot = self.te.infer(n.obj)
+        ft = self.te.struct_field(ot, n.field)
+        self._emit(f"{self._expr(n.obj)}.{csid(n.field)} = {self._expr_typed(n.value, ft)};")
 
     def _import(self, n: Import):
         self._emit(f"// [Cryo] import >{n.lang}<")
@@ -1073,10 +1084,12 @@ class CodeGenCSharp:
         if c == 'len' and len(a) == 1:
             t = T(0)
             if t == 'string':
-                return f"((long){E(0)}.Length)"
+                return f"Cryo.StrLen({E(0)})"
             if is_map(t):
                 return f"((long){E(0)}.Count)"
             return f"((long){E(0)}.Count)"
+        if c == 'byte_len' and len(a) == 1:
+            return f"Cryo.ByteLen({E(0)})"
 
         # ── math ──
         if c == 'abs' and len(a) == 1:

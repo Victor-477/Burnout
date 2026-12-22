@@ -45,5 +45,58 @@ if __name__ == '__main__':
         # 12.3 — cryo.toml / cryo.lock. Not a compile at all, so a subcommand.
         import pkg as _pkg
         sys.exit(_pkg.main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'build':
+        # 14.6 — native executables for Windows, Linux and macOS from ONE
+        # machine. A subcommand rather than a flag on the normal compile line:
+        # it produces SEVERAL artifacts in a directory, where `cryoc file.cryo`
+        # produces one at -o, and bending that contract to fit would make the
+        # common single-file case worse.
+        import crossbuild
+        sys.exit(crossbuild.main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'doc':
+        # Phase 16 / A5 — generate Markdown and HTML docs for pub items
+        import docgen as _docgen
+        sys.exit(_docgen.main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'new':
+        # Phase 16 / A3 — scaffold a new Cryo project (lib, cli, web, plugin-emp)
+        import scaffold as _scaffold
+        sys.exit(_scaffold.main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'inspect':
+        # Inspect tokens, AST, Pyro IR/disassembly, generated target code, or multi-backend comparison
+        import inspect_cmd as _inspect
+        sys.exit(_inspect.main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'explain':
+        # Phase 16 / A2 — explain a stable diagnostic code (e.g. CRY-E0202)
+        import diagnostics as _dx
+        rest = sys.argv[2:]
+        if not rest or rest[0] in ('-h', '--help'):
+            print("Usage: cryoc explain <CRY-E#### | --list>")
+            sys.exit(0)
+        if rest[0] == '--list':
+            print(_dx.list_codes())
+            sys.exit(0)
+        text = _dx.explain(rest[0])
+        if text is None:
+            print(f"[Explain Error] unknown diagnostic code '{rest[0]}'. Use `cryoc explain --list`.",
+                  file=sys.stderr)
+            sys.exit(1)
+        print(text)
+        sys.exit(0)
+    elif len(sys.argv) > 1 and sys.argv[1] == 'bundle':
+        # One executable that needs no toolchain: the VM binary with the
+        # bytecode appended. A subcommand rather than a flag because it
+        # consumes a .pyro and produces an .exe — it does not compile
+        # anything.
+        import bundle as _bundle
+        sys.exit(_bundle.main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'build-self':
+        # Phase 17 — build the 100% native standalone Cryo CLI (`cryoc_native.exe`)
+        # with zero Python/Go/Node runtime dependency on the target machine.
+        import build_native_cli as _build_self
+        sys.exit(_build_self.main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'bindgen':
+        # Phase 18 — generate Python/Node/Go/C host bindings for a Cryo/.pyro module
+        import bindgen as _bindgen
+        sys.exit(_bindgen.main(sys.argv[2:]))
     else:
         main()

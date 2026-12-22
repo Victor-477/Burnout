@@ -702,5 +702,177 @@ for path in _AUDITED_ATTRS:
         print(f"    {os.path.basename(path)}: {b}")
     check(f"{os.path.basename(path)}: every node.attr is a real field", not bad)
 
+
+
+# ── 4. a bundled executable needs no toolchain at all ───────
+#
+# The VM binary already depended on nothing but the operating system's own
+# libraries, but it had no way to CARRY its program: running anything meant
+# shipping the VM, a .pyro beside it, and in practice the Python CLI that
+# produced the .pyro. `cryoc bundle` appends the bytecode to a copy of the
+# VM, so the result is one executable.
+#
+# THE ASSERTION THAT MATTERS IS THE STRIPPED ENVIRONMENT. Running the bundle
+# with the ambient PATH would prove nothing — this machine has Go, Node and
+# Python on it. The child gets a PATH with only the system directories, so
+# "no toolchain required" is tested rather than asserted.
+print("\n-- bundled executable: no Go, no C, no Python --")
+
+_EXE = '.exe' if sys.platform == 'win32' else ''
+_vm_bin = os.path.join(_root, 'Pyro', 'vm', 'pyrovm_go' + _EXE)
+
+if not os.path.isfile(_vm_bin):
+    print(f"  skip bundle (no VM binary at {_vm_bin}; "
+          f"build it with: cd Pyro/vm && go build -o pyrovm_go{_EXE} .)")
+else:
+    _bdir = tempfile.mkdtemp(prefix='cryo_bundle_')
+    _src = os.path.join(_bdir, 'app.cryo')
+    with open(_src, 'w', encoding='utf-8') as _f:
+        _f.write('print("bundled app");\n'
+                 'string[] a = args();\n'
+                 'print(len(a));\n'
+                 'int i = 0;\n'
+                 'while (i < len(a)) { print(a[i]); i = i + 1; }\n')
+    _pyro = os.path.join(_bdir, 'app.pyro')
+    _r = cryoc([_src, '--backend', 'pyro', '-o', _pyro, '--no-banner'])
+    check("bundle: the .pyro compiles", _r.returncode == 0 and
+          os.path.isfile(_pyro))
+
+    _app = os.path.join(_bdir, 'app' + _EXE)
+    _r = cryoc(['bundle', _pyro, '-o', _app, '--vm', _vm_bin])
+    check("bundle: cryoc bundle produces an executable",
+          _r.returncode == 0 and os.path.isfile(_app))
+    if os.path.isfile(_app):
+        check("bundle: it is bigger than the bytecode it carries",
+              os.path.getsize(_app) > os.path.getsize(_pyro))
+
+        # A PATH with nothing but the system directories. Go, Node, a C
+        # compiler and python are all unreachable from here.
+        if sys.platform == 'win32':
+            _root_dir = os.environ.get('SystemRoot', r'C:\Windows')
+            _bare = {'PATH': os.path.join(_root_dir, 'system32') + os.pathsep
+                             + _root_dir,
+                     'SystemRoot': _root_dir}
+        else:
+            _bare = {'PATH': '/usr/bin:/bin'}
+
+        _p = subprocess.run([_app, '--porta', '8080', 'cliente-42'],
+                            capture_output=True, text=True, encoding='utf-8',
+                            errors='replace', env=_bare, timeout=120)
+        _out = _p.stdout.replace('\r\n', '\n').strip()
+        check("bundle: it runs with only the system directories on PATH",
+              _p.returncode == 0, )
+        check("bundle: and prints what the program prints",
+              _out.startswith('bundled app'))
+        # The flags belong to the PROGRAM. With the program inside the binary
+        # there is no file argument to separate the VM's options from its
+        # own, so a bundle must parse none — the first version of this
+        # rejected --porta as an unknown VM option.
+        check("bundle: the program's own --flags reach args() intact",
+              _out == 'bundled app\n3\n--porta\n8080\ncliente-42')
+
+        # Bundling a bundle would strand the first payload mid-file and leave
+        # the second readable, so it would appear to work while shipping the
+        # program twice.
+        _r = cryoc(['bundle', _pyro, '-o',
+                    os.path.join(_bdir, 'twice' + _EXE), '--vm', _app])
+        check("bundle: bundling an already-bundled binary is refused",
+              _r.returncode != 0
+              and 'already carries' in (_r.stdout + _r.stderr))
+
+    # ONE STEP from source. Requiring a .pyro by hand made the common case
+    # — "turn this into something I can hand to a client" — a two-step with
+    # an intermediate file nobody wants to keep.
+    _app2 = os.path.join(_bdir, "fromsrc" + _EXE)
+    _r = cryoc(["bundle", _src, "-o", _app2, "--vm", _vm_bin])
+    check("bundle: a .cryo is compiled and bundled in one step",
+          _r.returncode == 0 and os.path.isfile(_app2))
+    if os.path.isfile(_app2):
+        _p = subprocess.run([_app2, "x"], capture_output=True, text=True,
+                            encoding="utf-8", errors="replace",
+                            env=_bare, timeout=120)
+        check("bundle: the one-step result runs on a bare PATH too",
+              _p.returncode == 0 and "bundled app" in _p.stdout)
+    # A program that does not compile must show the COMPILER's diagnostic.
+    # Wrapping it in a bundling error would bury the only useful line.
+    _bad = os.path.join(_bdir, "bad.cryo")
+    with open(_bad, "w", encoding="utf-8") as _f:
+        _f.write("print(naoExiste(1));" + chr(10))
+    _r = cryoc(["bundle", _bad, "-o", os.path.join(_bdir, "bad" + _EXE),
+                "--vm", _vm_bin])
+    check("bundle: a source error surfaces as the compiler's own message",
+          _r.returncode != 0
+          and "Semantic Error" in (_r.stdout + _r.stderr))
+    # The plain VM must be unchanged by all of this: still wants a file.
+    _p = subprocess.run([_vm_bin], capture_output=True, text=True,
+                        encoding='utf-8', errors='replace', timeout=120)
+    check("bundle: the plain VM still asks for a program argument",
+          _p.returncode != 0 and 'usage' in (_p.stdout + _p.stderr))
+
+# ── A2: Structured diagnostics (CRY-E####, explain, --diagnostics=json, LSP) ──
+print("\n-- A2: structured diagnostics (text unchanged + JSON + explain + LSP) --")
+import json as _json
+
+_a2_cases = [
+    ("lexical", 'string s = "unterminated;\n', "CRY-E0001", "[Lexical Error]", []),
+    ("syntax", "int x = ;\n", "CRY-E0100", "[Syntax Error]", []),
+    ("semantic", 'print(lenght("abc"));\n', "CRY-E0202", "[Semantic Error]", []),
+    ("traits", "trait Show { fn show() -> string; }\nstruct A { int x; }\nimpl Show for A {}\n", "CRY-E0301", "Traits", []),
+    ("modules", 'import "no_such_module_a2.cryo";\n', "CRY-E0401", "[Module Error]", []),
+    ("security", 'string k = "sk-1234567890abcdefghijklmnop";\nprint(k);\n', "CRY-E0505", "hardcoded-secret", ["--audit-only", "--strict"]),
+]
+
+for _cls, _code_src, _exp_code, _exp_text, _extra in _a2_cases:
+    _f_a2 = os.path.join(TMP, f"a2_{_cls}.cryo")
+    with open(_f_a2, "w", encoding="utf-8") as _fh:
+        _fh.write(_code_src)
+
+    # 1) Default text mode stays human-readable text (not JSON)
+    _rt = cryoc([_f_a2, "--backend", "pyro", "--emit-only", "--no-banner", "--no-cache"] + _extra)
+    _txt = _rt.stdout + _rt.stderr
+    check(f"A2 [{_cls}]: text mode fails and keeps text format",
+          _rt.returncode != 0 and _exp_text in _txt and not _txt.lstrip().startswith('{"ok":'))
+
+    # 2) --diagnostics=json returns structured JSON with required fields
+    _rj = cryoc([_f_a2, "--backend", "pyro", "--emit-only", "--diagnostics=json", "--no-cache"] + _extra)
+    _parsed = None
+    try:
+        _parsed = _json.loads(_rj.stdout)
+    except Exception:
+        _parsed = None
+    _diags = (_parsed or {}).get("diagnostics") or []
+    _hit_d = next((d for d in _diags if d.get("code") == _exp_code), _diags[0] if _diags else None)
+    check(f"A2 [{_cls}]: --diagnostics=json emits valid JSON with code {_exp_code}",
+          _rj.returncode != 0 and _parsed is not None and _parsed.get("ok") is False
+          and _hit_d is not None and _hit_d.get("code") == _exp_code
+          and all(k in _hit_d for k in ("file", "line", "column", "code", "severity", "message", "suggestion", "fix")))
+    if _cls == "semantic" and _hit_d:
+        check("A2 [semantic]: suggestion and machine-applicable fix are populated",
+              _hit_d.get("suggestion") == "did you mean `len`?"
+              and isinstance(_hit_d.get("fix"), dict)
+              and _hit_d["fix"].get("replacement") == "len")
+
+# 3) cryoc explain <CODE>
+_rexp = cryoc(["explain", "CRY-E0202"])
+check("A2: cryoc explain CRY-E0202 prints explanation, bad and good examples",
+      _rexp.returncode == 0
+      and "CRY-E0202" in _rexp.stdout
+      and "Wrong example:" in _rexp.stdout
+      and "Corrected example:" in _rexp.stdout)
+_rexp_bad = cryoc(["explain", "CRY-E9999"])
+check("A2: cryoc explain unknown code fails cleanly", _rexp_bad.returncode != 0)
+
+# 4) LSP consumes structured diagnostics with code & fix (no regex over text)
+_A2_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(_A2_ROOT, "Cryo"))
+sys.path.insert(0, os.path.join(_A2_ROOT, "Burnout"))
+import lsp as _lsp
+_lsp_diags = _lsp.compute_diagnostics("file:///a2_test.cryo", 'print(lenght("abc"));\n')
+check("A2: LSP compute_diagnostics returns CRY-E0202 with range and fix",
+      len(_lsp_diags) == 1
+      and _lsp_diags[0].get("code") == "CRY-E0202"
+      and _lsp_diags[0]["range"]["start"]["line"] == 0
+      and (_lsp_diags[0].get("data") or {}).get("fix", {}).get("replacement") == "len")
+
 print(f"\n{_passed} passed, {_failed} failed")
 sys.exit(1 if _failed else 0)

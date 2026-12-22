@@ -49,6 +49,8 @@ from codegen_go   import CodeGenGo,   CodeGenGoError     # Go backend
 from codegen_asm  import CodeGenAsm,  CodeGenAsmError    # x86-64 backend
 from codegen_pyro import CodeGenPyro, CodeGenPyroError   # Pyro bytecode backend
 from codegen_node import CodeGenNode, CodeGenNodeError   # Node.js/JS backend
+from codegen_python import CodeGenPython, CodeGenPythonError  # Python 3 backend (Phase 16 / A6)
+from codegen_st import CodeGenST, CodeGenSTError              # IEC 61131-3 ST / TIA SCL backend (Phase 16 / A7)
 from codegen_csharp import CodeGenCSharp, CodeGenCSharpError  # C# backend
 from codegen_cpp    import CodeGenCpp,    CodeGenCppError      # C++ backend
 from codegen_wasm import CodeGenWasm, CodeGenWasmError   # WebAssembly backend
@@ -215,7 +217,8 @@ def compile_source(source: str, backend: str, safe: bool,
                    optimize: bool = True, sandbox: bool = False,
                    emit: str = 'html', assets: dict | None = None,
                    use_cache: bool = True, path: str | None = None,
-                   sign_key: bytes | None = None):
+                   sign_key: bytes | None = None,
+                   opt_report: bool = False):
     """Returns str (go/c/asm/frontend) or bytes (pyro/wasm = binary)."""
     # ── 11.23: incremental compilation ──────────────────────
     # The artifact key needs every input, and the imports are only known after
@@ -234,7 +237,7 @@ def compile_source(source: str, backend: str, safe: bool,
                 # appear in it.
                 'sign': (__import__('hashlib').sha256(sign_key).hexdigest()[:16]
                          if sign_key else None)}
-    art = _cache.ArtifactCache(enabled=use_cache)
+    art = _cache.ArtifactCache(enabled=(use_cache and not opt_report))
     read: list = []
     if use_cache:
         modules.PARSE_CACHE = _cache.ParseCache(enabled=True)
@@ -270,7 +273,7 @@ def compile_source(source: str, backend: str, safe: bool,
         try:
             out = _compile_resolved(ast, backend, safe, abi, optimize, sandbox,
                                     emit, assets, source, path or base_dir,
-                                    sign_key)
+                                    sign_key, opt_report=opt_report)
         finally:
             sys.stderr = real_err
         art.put(key, out if isinstance(out, bytes) else out.encode('utf-8'),
@@ -278,7 +281,8 @@ def compile_source(source: str, backend: str, safe: bool,
         return out
 
     return _compile_resolved(ast, backend, safe, abi, optimize, sandbox,
-                             emit, assets, source, path or base_dir, sign_key)
+                             emit, assets, source, path or base_dir, sign_key,
+                             opt_report=opt_report)
 
 
 class _Tee:
@@ -307,7 +311,8 @@ class _Tee:
 def _compile_resolved(ast, backend: str, safe: bool, abi: str,
                       optimize: bool, sandbox: bool, emit: str, assets,
                       source: str = None, path: str = None,
-                      sign_key: bytes | None = None):
+                      sign_key: bytes | None = None,
+                      opt_report: bool = False):
     """Everything after module resolution. Split out so the artifact cache can
     skip all of it — that is the 72% the profile showed."""
     ast = monomorphize(ast)
@@ -316,9 +321,13 @@ def _compile_resolved(ast, backend: str, safe: bool, abi: str,
                           # so an error names what was written
     verify_foreign(ast)   # foreign blocks/libraries require `import >Lang<`
     if optimize:
-        # 11.21 — folding, propagation, pruning and inlining on the AST, so
-        # every backend benefits and not just the pyro peephole.
-        ast = optimize_ast(ast)
+        # 11.21 / Phase 16 A4 — folding, propagation, CSE, LICM, pruning and
+        # inlining on the AST, so every backend benefits.
+        events = [] if opt_report else None
+        ast = optimize_ast(ast, report=events)
+        if opt_report:
+            from optimize import format_report as _fmt_opt
+            print(_fmt_opt(events))
     if backend == 'frontend':
         # 10.11/10.13 — assembles html/javascript/CSS blocks into a page.
         # Not a code generator: it emits a document, not a program.
@@ -332,6 +341,11 @@ def _compile_resolved(ast, backend: str, safe: bool, abi: str,
         return CodeGenGo(safe=safe, sandbox=sandbox).generate(ast)
     if backend == 'node':
         return CodeGenNode(safe=safe, sandbox=sandbox).generate(ast)
+    if backend == 'python':
+        return CodeGenPython(safe=safe, sandbox=sandbox).generate(ast)
+    if backend in ('st', 'scl'):
+        dialect = 'scl' if (backend == 'scl' or emit == 'scl') else 'codesys'
+        return CodeGenST(dialect=dialect, safe=safe).generate(ast)
     if backend == 'csharp':
         return CodeGenCSharp(safe=safe).generate(ast)
     if backend == 'cpp':
@@ -438,7 +452,9 @@ def compile_file(input_path: str,
                  assets: dict | None = None,
                  sign_key: bytes | None = None,
                  dis: bool = False,
-                 run: bool = False) -> str:
+                 run: bool = False,
+                 opt_report: bool = False,
+                 show_code: bool = False) -> str:
 
     if abi is None:
         abi = default_abi()
@@ -510,21 +526,42 @@ def compile_file(input_path: str,
     # The sandbox now covers every PRIMARY executable backend — pyro (VM flag),
     # go and node (guards in the generated code). It stays inapplicable to c,
     # asm, wasm and frontend, which is why the warning survives.
-    if sandbox and backend not in ('pyro', 'go', 'node'):
-        print(f"⚠ --sandbox applies to the pyro, go and node backends; "
+    if sandbox and backend not in ('pyro', 'go', 'node', 'python'):
+        print(f"⚠ --sandbox applies to the pyro, go, node and python backends; "
               f"ignored for '{backend}'.", file=sys.stderr)
+
+    # ISSUES/29 — `--unsafe` does NOTHING on the pyro backend, and it used to
+    # do nothing silently. `codegen_pyro` assigns self.safe once and never
+    # reads it, so both modes produce byte-identical bytecode (verified by
+    # hash), and both VMs now check `+ - *` overflow unconditionally.
+    #
+    # Saying so rather than fixing it, because the fix is a FORMAT change: the
+    # .pyro flags byte has no safe-mode bit, and adding one that only the Go
+    # VM honours would turn a dead flag into a live DIVERGENCE — `--unsafe`
+    # skipping checks on one VM and not the other. That must land in both VMs
+    # and the self-hosted compiler at once, and the C VM cannot be built on
+    # this machine.
+    #
+    # A flag that quietly means nothing is the complaint; a flag that says it
+    # means nothing is merely a limitation.
+    if not safe and backend == 'pyro':
+        print("⚠ --unsafe has no effect on the pyro backend: the VM checks "
+              "integer overflow unconditionally and the bytecode is identical "
+              "either way (ISSUES/29). Use --backend go or c for an unchecked "
+              "build.", file=sys.stderr)
 
     # ── code generation ──
     try:
         code = compile_source(source, backend, safe, abi, base_dir=base_dir,
                               optimize=optimize, sandbox=sandbox, emit=emit,
                               assets=assets, use_cache=use_cache,
-                              path=input_path, sign_key=sign_key)
+                              path=input_path, sign_key=sign_key,
+                              opt_report=opt_report)
     except (CodeGenError, CodeGenGoError, CodeGenAsmError,
             CodeGenPyroError, CodeGenNodeError,
             # cpp and csharp were missing here, so a backend that REFUSED a
             # construct escaped the safety net instead of falling back to go.
-            CodeGenCppError, CodeGenCSharpError) as e:
+            CodeGenCppError, CodeGenCSharpError, CodeGenPythonError, CodeGenSTError) as e:
         # safety net: if auto chose a backend that failed,
         # recompiles in go (superset) instead of aborting.
         if auto and backend != 'go':
@@ -539,7 +576,8 @@ def compile_file(input_path: str,
             raise
 
     ext = {'asm': '.s', 'go': '.go', 'pyro': '.pyro',
-           'node': '.js', 'c': '.c', 'wasm': '.wasm', 'csharp': '.cs',
+           'node': '.js', 'python': '.py', 'st': '.scl' if emit == 'scl' else '.st',
+           'scl': '.scl', 'c': '.c', 'wasm': '.wasm', 'csharp': '.cs',
            'cpp': '.cpp',
            'frontend': '.html',
            'llm': '.llm', 'prompt': '.llm'}.get(backend, '.c')
@@ -559,10 +597,27 @@ def compile_file(input_path: str,
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(code)
 
+    if show_code:
+        if isinstance(code, (bytes, bytearray)):
+            if backend == 'pyro':
+                import disasm_pyro as _disasm_pyro
+                print(f"\n── Generated Pyro IR ({len(code)} bytes): {output_path} ──")
+                print(_disasm_pyro.disassemble(bytes(code)))
+            else:
+                print(f"\n── Generated binary ({backend}, {len(code)} bytes): {output_path} ──")
+        else:
+            lines = str(code).splitlines()
+            w = max(3, len(str(len(lines))))
+            print(f"\n── Generated [{backend} / {'SAFE' if safe else 'UNSAFE'}] ({len(lines)} lines, {len(str(code).encode('utf-8'))} bytes): {output_path} ──")
+            for idx, ln in enumerate(lines, 1):
+                print(f"{idx:>{w}} | {ln}")
+
     modo = 'SAFE' if safe else 'UNSAFE'
     if verbose:
         alvo = {'asm': f'x86-64 asm/{abi}', 'go': 'native Go',
-                'pyro': 'Pyro bytecode', 'node': 'JavaScript (Node)',
+                'pyro': 'Pyro bytecode', 'node': 'JavaScript (Node)', 'python': 'Python 3',
+                'st': f"IEC 61131-3 {'TIA Portal SCL' if emit == 'scl' else 'CODESYS ST'}",
+                'scl': 'IEC 61131-3 TIA Portal SCL',
                 'csharp': 'C# (.NET)', 'cpp': 'C++ (C++14)',
                 'wasm': 'WebAssembly', 'c': 'native C',
                 'frontend': f'front-end page ({emit})',
@@ -597,7 +652,7 @@ def compile_file(input_path: str,
             print(f"✓ [browser binary] generated: {bin_path}  ({len(blob)} bytes)")
 
     # ── emit-only: generates source and stops (the build script takes care of the toolchain) ──
-    if emit_only or backend in ('wasm', 'frontend', 'llm', 'prompt'):   # final artifacts
+    if emit_only or backend in ('wasm', 'frontend', 'llm', 'prompt', 'st', 'scl'):   # final artifacts
         if run and backend in ('llm', 'prompt'):
             print("\n── LLM Command & Execution Manifest (.llm) ───────────────────")
             print(code)
@@ -625,6 +680,14 @@ def compile_file(input_path: str,
             except FileNotFoundError:
                 print("⚠ node not found — .js generated but not executed",
                       file=sys.stderr)
+        return output_path
+
+    # ── backend python: runs .py with Python 3 ──
+    if backend == 'python':
+        if run:
+            print(f"\n── Running (Python): {output_path} ───────────────────")
+            sys.stdout.flush()
+            subprocess.run([sys.executable, output_path])
         return output_path
 
     # ── csharp backend: builds and runs with the .NET SDK ──
@@ -746,8 +809,8 @@ def main() -> None:
     ap.add_argument('input', nargs='?', help='Input file (.cryo)')
     ap.add_argument('-o', '--output',  help='Output file (.go/.pyro/.s)')
     ap.add_argument('--backend',
-                    choices=('auto', 'go', 'c', 'asm', 'pyro', 'node', 'wasm', 'csharp', 'cpp',
-                             'frontend', 'llm', 'prompt'),
+                    choices=('auto', 'go', 'c', 'asm', 'pyro', 'node', 'python', 'st', 'scl',
+                             'wasm', 'csharp', 'cpp', 'frontend', 'llm', 'prompt'),
                     default='go',
                     help='Backend: go (default), c, asm, pyro, node, wasm, '
                          'frontend (assemble html/javascript/CSS blocks into a '
@@ -755,10 +818,8 @@ def main() -> None:
     ap.add_argument('--assets', metavar='DIR', default=None,
                     help='embed every file under DIR into the .pyro, readable '
                          'at runtime with asset("name") (roadmap 11.9)')
-    ap.add_argument('--emit', choices=('html', 'pyro'), default='html',
-                    help="frontend backend only: 'html' writes one self-contained "
-                         "vanilla file; 'pyro' writes an .html shell plus the "
-                         "program's logic as a binary the browser loads")
+    ap.add_argument('--emit', choices=('html', 'pyro', 'codesys', 'scl'), default='html',
+                    help="frontend backend: 'html' or 'pyro'; st backend: 'codesys' (default) or 'scl' (TIA Portal)")
     ap.add_argument('--abi', choices=('sysv', 'win64'), default=None,
                     help='asm backend ABI (default: win64 on Windows, else sysv)')
     ap.add_argument('--unsafe', action='store_true',
@@ -778,7 +839,9 @@ def main() -> None:
     ap.add_argument('--emit-only', action='store_true',
                     help='It only generates the source (.pyro/.s); does not invoke the toolchain')
     ap.add_argument('--no-opt', action='store_true',
-                    help='Turn off bytecode optimizer (pyro backend)')
+                    help='Turn off AST and bytecode optimizers')
+    ap.add_argument('--opt-report', action='store_true',
+                    help='Print optimization report (folded, propagated, CSE, LICM, inlined, removed) with line numbers')
     ap.add_argument('--sign', metavar='KEY',
                     help='pyro backend: sign the .pyro so the VM can refuse a '
                          'tampered one. KEY is a path to a key file, or "env:NAME" '
@@ -786,10 +849,16 @@ def main() -> None:
                          'command line is visible to every process on the machine)')
     ap.add_argument('--dis', action='store_true',
                     help='Disassembles the generated Pyro bytecode (pyro backend)')
+    ap.add_argument('--show-code', action='store_true',
+                    help='Print generated target code (with line numbers) or Pyro IR disassembly after compiling')
+    ap.add_argument('--backends', metavar='B1,B2,...',
+                    help='Compile the same input to multiple comma-separated backends in one invocation')
     ap.add_argument('--tokens', action='store_true', help='Print tokens')
     ap.add_argument('--ast',    action='store_true', help='Print AST')
     ap.add_argument('-v', '--verbose', action='store_true', help='Verbose output')
     ap.add_argument('--run',    action='store_true', help='Run after compiling')
+    ap.add_argument('--diagnostics', choices=('text', 'json'), default='text',
+                    help='Diagnostic output format: text (default, unchanged) or json (machine-readable CRY-E####)')
     ap.add_argument('--no-banner', action='store_true', help='Hide the banner')
     args = ap.parse_args()
 
@@ -802,8 +871,130 @@ def main() -> None:
     if not args.input:
         ap.error("an input file is required")
 
+    if args.diagnostics == 'json':
+        import json as _json
+        import diagnostics as _dx
+        try:
+            with open(args.input, 'r', encoding='utf-8') as _f:
+                _src = _f.read()
+        except OSError as e:
+            payload = {
+                "ok": False,
+                "diagnostics": [_dx.make_diagnostic(
+                    args.input, 1, str(e), category="modules", code="CRY-E0401")],
+            }
+            print(_json.dumps(payload, ensure_ascii=False))
+            sys.exit(1)
+
+        diags = _dx.collect_diagnostics(
+            _src, path=args.input,
+            audit=(args.audit or args.audit_only),
+            base_dir=os.path.dirname(os.path.abspath(args.input)),
+        )
+        non_sec_errors = [d for d in diags if d['category'] != 'security' and d['severity'] == 'error']
+        high_sec = [d for d in diags if d['category'] == 'security' and d['severity'] == 'error']
+
+        if non_sec_errors:
+            print(_json.dumps({"ok": False, "diagnostics": diags}, ensure_ascii=False))
+            sys.exit(1)
+        if args.audit_only:
+            ok = not (args.strict and high_sec)
+            print(_json.dumps({"ok": ok, "diagnostics": diags}, ensure_ascii=False))
+            sys.exit(2 if (args.strict and high_sec) else 0)
+        if args.strict and high_sec:
+            print(_json.dumps({"ok": False, "diagnostics": diags}, ensure_ascii=False))
+            sys.exit(2)
+
+        # Front-end clean: run actual compilation silently so codegen refusals
+        # also surface as structured JSON diagnostics.
+        try:
+            compile_file(
+                args.input,
+                output_path = args.output,
+                backend     = args.backend,
+                safe        = not args.unsafe,
+                abi         = args.abi,
+                verbose     = False,
+                show_tokens = args.tokens,
+                show_ast    = args.ast,
+                audit       = False,
+                audit_only  = False,
+                strict      = False,
+                sandbox     = args.sandbox,
+                optimize    = not args.no_opt,
+                use_cache   = not args.no_cache,
+                emit_only   = args.emit_only,
+                emit        = args.emit,
+                assets      = collect_assets(args.assets) if args.assets else None,
+                sign_key    = load_sign_key(args.sign) if args.sign else None,
+                dis         = args.dis,
+                run         = args.run,
+            )
+        except (CodeGenAsmError, CodeGenGoError, CodeGenPyroError, CodeGenNodeError,
+                CodeGenWasmError, CodeGenCppError, CodeGenCSharpError, CodeGenPythonError,
+                CodeGenSTError, CodeGenError) as e:
+            diags.append(_dx.make_diagnostic(
+                args.input, 1, str(e), category="codegen", source=_src, code="CRY-E0600"))
+            print(_json.dumps({"ok": False, "diagnostics": diags}, ensure_ascii=False))
+            sys.exit(1)
+        except Exception as e:
+            cat = "traits" if "[Traits Error]" in str(e) else ("generics" if "[Generics Error]" in str(e) else "semantic")
+            diags.append(_dx.make_diagnostic(args.input, 1, str(e), category=cat, source=_src))
+            print(_json.dumps({"ok": False, "diagnostics": diags}, ensure_ascii=False))
+            sys.exit(1)
+
+        print(_json.dumps({"ok": True, "diagnostics": diags}, ensure_ascii=False))
+        sys.exit(0)
+
     if not args.no_banner:
         print(BANNER)
+
+    if args.backends:
+        import time as _time
+        targets = [b.strip().lower() for b in args.backends.split(',') if b.strip()]
+        out_dir = args.output or 'build'
+        os.makedirs(out_dir, exist_ok=True)
+        base = os.path.splitext(os.path.basename(args.input))[0]
+        rows = []
+        any_fail = False
+        for be in targets:
+            ext = {'asm': '.s', 'go': '.go', 'pyro': '.pyro', 'node': '.js',
+                   'python': '.py', 'st': '.scl' if args.emit == 'scl' else '.st',
+                   'scl': '.scl', 'c': '.c', 'wasm': '.wasm', 'csharp': '.cs',
+                   'cpp': '.cpp', 'frontend': '.html'}.get(be, '.' + be)
+            out_path = os.path.join(out_dir, base + ext)
+            t0 = _time.perf_counter()
+            try:
+                compile_file(
+                    args.input,
+                    output_path = out_path,
+                    backend     = be,
+                    safe        = not args.unsafe,
+                    abi         = args.abi,
+                    verbose     = False,
+                    audit       = False,
+                    sandbox     = args.sandbox,
+                    optimize    = not args.no_opt,
+                    use_cache   = not args.no_cache,
+                    emit_only   = True,
+                    emit        = args.emit,
+                    assets      = collect_assets(args.assets) if args.assets else None,
+                    sign_key    = load_sign_key(args.sign) if args.sign else None,
+                    dis         = False,
+                    run         = False,
+                    opt_report  = False,
+                    show_code   = args.show_code,
+                )
+                sz = os.path.getsize(out_path) if os.path.isfile(out_path) else 0
+                rows.append((be, 'OK', sz, (_time.perf_counter() - t0) * 1000.0, out_path))
+            except Exception as exc:
+                any_fail = True
+                rows.append((be, 'FAIL', 0, (_time.perf_counter() - t0) * 1000.0, str(exc).splitlines()[0]))
+        print(f"── Multi-Backend Build: {args.input} ──")
+        print(f"  {'BACKEND':<10} {'STATUS':<6} {'BYTES':>9} {'TIME':>9}  ARTIFACT / ERROR")
+        for be, st, sz, ms, info in rows:
+            print(f"  {be:<10} {st:<6} {sz:>9} {ms:>7.1f}ms  {info}")
+        sys.exit(1 if any_fail else 0)
 
     try:
         compile_file(
@@ -827,9 +1018,12 @@ def main() -> None:
             sign_key    = load_sign_key(args.sign) if args.sign else None,
             dis         = args.dis,
             run         = args.run,
+            opt_report  = args.opt_report,
+            show_code   = args.show_code,
         )
     except LexerError     as e:
-        print("\n" + _point_at(args.input, str(e), '[Lexical Error]'),
+        # `path` is set when the error is in an imported module (L-15).
+        print("\n" + _point_at(getattr(e, 'path', None) or args.input, str(e), '[Lexical Error]'),
               file=sys.stderr); sys.exit(1)
     except ParseError     as e:
         # 11.24 — these messages already carry "Line N"; showing that line with
@@ -839,6 +1033,9 @@ def main() -> None:
         # line and caret: joining them into one string would leave `_point_at`
         # underlining the first error's line under all of them, which is worse
         # than showing one error properly.
+        # The file the error is in: an imported module sets `path` (L-15);
+        # otherwise it is the file being compiled.
+        src_path = getattr(e, 'path', None) or args.input
         errs = getattr(e, 'errors', None)
         if errs:
             n = len(errs)
@@ -850,12 +1047,12 @@ def main() -> None:
                     else "the parser found %d problem%s:") % (
                         n, '' if n == 1 else 's')
             parts = ["\n[Syntax Error] " + head]
-            parts += [_point_at(args.input, m, '[Syntax Error]') for m in errs]
+            parts += [_point_at(src_path, m, '[Syntax Error]') for m in errs]
             if more:
                 parts.append("[Syntax Error] " + getattr(
                     type(e), 'CAP_NOTICE', '... stopping here'))
             print("\n\n".join(parts), file=sys.stderr); sys.exit(1)
-        print("\n" + _point_at(args.input, str(e), '[Syntax Error]'),
+        print("\n" + _point_at(src_path, str(e), '[Syntax Error]'),
               file=sys.stderr); sys.exit(1)
     except ForeignError   as e:
         print(f"\n[Foreign Error] {e}", file=sys.stderr); sys.exit(1)
@@ -887,6 +1084,10 @@ def main() -> None:
         print(f"\n[CodeGen C++ Error] {e}", file=sys.stderr); sys.exit(1)
     except CodeGenCSharpError as e:
         print(f"\n[CodeGen C# Error] {e}", file=sys.stderr); sys.exit(1)
+    except CodeGenPythonError as e:
+        print(f"\n[CodeGen Python Error] {e}", file=sys.stderr); sys.exit(1)
+    except CodeGenSTError as e:
+        print(f"\n[CodeGen ST/SCL Error] {e}", file=sys.stderr); sys.exit(1)
     except CodeGenError   as e:
         print(f"\n[CodeGen Error]   {e}", file=sys.stderr); sys.exit(1)
     except Exception      as e:

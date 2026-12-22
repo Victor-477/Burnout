@@ -157,6 +157,40 @@ NATIVES = {
     'url_decode':   (65, 1), 'url_encode':   (66, 1),
     # ── embedded assets, roadmap 11.9 ──
     'asset':        (67, 1), 'asset_names':  (68, 0),
+    # ── Phase 16 / B2 (L-04) & B3 (L-03): crypto + append_file ──
+    'sha256':       (69, 1), 'hmac_sha256':  (70, 2),
+    'random_token': (71, 1), 'append_file':  (72, 2),
+    'typeof':       (73, 1),
+    'byte_len':     (74, 1),
+    # ── Phase 17: native self-hosted compiler & bundler ──
+    'read_bytes':   (75, 1),
+    'self_exe':     (76, 0),
+    'run_pyro':     (77, 2),
+    # ── Phase 18: AI .pyro introspection/call + polyglot runtime bridge ──
+    'pyro_run_capture': (78, 3),
+    'pyro_call':        (79, 4),
+    'polyglot_exec':    (80, 3),
+    # ── Phase 19: true OS multi-threading, channels, mutexes & atomics ──
+    'cpu_count':        (81, 0),
+    'thread_spawn':     (82, 1),
+    'thread_join':      (83, 1),
+    'chan_new':         (84, 1),
+    'chan_send':        (85, 2),
+    'chan_recv':        (86, 1),
+    'chan_try_recv':    (87, 1),
+    'chan_close':       (88, 1),
+    'mutex_new':        (89, 0),
+    'mutex_lock':       (90, 1),
+    'mutex_unlock':     (91, 1),
+    'atomic_new':       (92, 1),
+    'atomic_load':      (93, 1),
+    'atomic_store':     (94, 2),
+    'atomic_add':       (95, 2),
+    'atomic_cas':       (96, 3),
+}
+
+_BRIDGED_FOREIGN_LANGS = {
+    'python', 'py', 'node', 'js', 'javascript', 'shell', 'sh', 'powershell', 'bash',
 }
 
 def _isize(op: int) -> int:
@@ -233,6 +267,12 @@ class CodeGenPyro:
         self._nlabels = 0
         self._loop_stack: List = []        # (break_label, continue_label)
         self._structs: Dict[str, List[str]] = {}
+        self._struct_field_types: Dict[str, List[Tuple[str, str]]] = {}
+        self._json_validators: Dict[str, int] = {}
+        # Names of struct fields declared with a function type (`fn(T)->R h;`).
+        # `obj.h(x)` on one of these is a call of the stored function value,
+        # not a method (ESCOPO L-16 of the EMP project).
+        self._fn_fields: set = set()
         self._enum_consts: Dict[str, int] = {}   # 'Level_HIGH' -> 2
         self._enum_maps: Dict[str, str] = {}
         self._member_to_enum: Dict[str, str] = {}
@@ -314,6 +354,11 @@ class CodeGenPyro:
             elif isinstance(n, StructDecl):
                 # struct = map of string keys; we register the fields
                 self._structs[n.name] = [f.name for f in n.fields]
+                self._struct_field_types[n.name] = [(f.name, f.field_type) for f in n.fields]
+                for f in n.fields:
+                    ft = (f.field_type or '').replace(' ', '')
+                    if ft.startswith('fn(') or ft.startswith('(fn('):
+                        self._fn_fields.add(f.name)
             elif isinstance(n, EnumDecl):
                 has_data = any(len(m.fields) > 0 for m in n.members)
                 if not has_data:
@@ -347,7 +392,14 @@ class CodeGenPyro:
                     self._perms.setdefault(k, []).extend(vals)
             elif isinstance(n, (Import, Library)):
                 pass
-            elif isinstance(n, (SkillDecl, ForeignBlock)):
+            elif isinstance(n, ForeignBlock):
+                if n.lang.strip().lower() in _BRIDGED_FOREIGN_LANGS:
+                    top.append(n)
+                else:
+                    raise CodeGenPyroError(
+                        f"foreign block '>{n.lang}(...)' is not supported in the pyro backend "
+                        f"(use --backend {n.lang.strip().lower()} or bridged languages: python, node, shell).")
+            elif isinstance(n, SkillDecl):
                 raise CodeGenPyroError(
                     f"'{type(n).__name__}' is not yet supported in the pyro backend "
                     f"(bytecode: scalars, arrays, maps, structs, enums, functions and flow).")
@@ -418,6 +470,95 @@ class CodeGenPyro:
         self._emit(OP_RET)
         self._funcs.append(f)
         self._cur = None
+
+    def _json_validator(self, target_type: str) -> Optional[int]:
+        """Phase 16 / B5 (L-05): build synthetic Cryo validator for `json_decode(s) as T`."""
+        t = (target_type or '').strip()
+        if not t or t == 'any':
+            return None
+        if t in self._json_validators:
+            return self._json_validators[t]
+
+        # Only build validators for known types: scalars, arrays, maps, optionals, declared structs
+        base = t[:-1] if t.endswith('?') else t
+        if not (base in ('int', 'number', 'string', 'bool')
+                or base.endswith('[]')
+                or base.startswith('map<')
+                or base in self._struct_field_types):
+            return None
+
+        idx = len(self._fnindex)
+        fname = f"__jval_{idx}"
+        self._fnindex[fname] = idx
+        self._json_validators[t] = idx
+        pending_slot = len(self._pending_lambdas)
+        self._pending_lambdas.append(None)
+
+        lines = [f"fn {fname}(any _v) -> any ={{"]
+        if t.endswith('?'):
+            lines.append("    if (_v == null) { return null; }")
+        if base == 'int':
+            lines.append(f'    if (typeof(_v) != "int") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+        elif base == 'number':
+            lines.append(f'    string _tk = typeof(_v); if (_tk != "int" && _tk != "number") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+        elif base == 'string':
+            lines.append(f'    if (typeof(_v) != "string") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+        elif base == 'bool':
+            lines.append(f'    if (typeof(_v) != "bool") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+        elif base.endswith('[]'):
+            elem_t = base[:-2]
+            lines.append(f'    if (typeof(_v) != "array") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+            elem_idx = self._json_validator(elem_t)
+            if elem_idx is not None:
+                elem_fn = f"__jval_{elem_idx}"
+                lines.append("    int _i = 0;")
+                lines.append("    int _n = len(_v);")
+                lines.append("    while (_i < _n) {")
+                lines.append(f"        {elem_fn}(_v[_i]);")
+                lines.append("        _i = _i + 1;")
+                lines.append("    }")
+        elif base.startswith('map<') and base.endswith('>'):
+            lines.append(f'    if (typeof(_v) != "map") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+        elif base in self._struct_field_types:
+            lines.append(f'    if (typeof(_v) != "map") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+            for fld_name, fld_type in self._struct_field_types[base]:
+                is_opt = fld_type.endswith('?')
+                fbase = fld_type[:-1] if is_opt else fld_type
+                lines.append(f'    if (!has(_v, "{fld_name}")) {{')
+                if is_opt:
+                    lines.append(f'        _v["{fld_name}"] = null;')
+                else:
+                    lines.append(f'        throw("[Cryo JSON] missing required field \'{fld_name}\' for type \'{base}\'");')
+                lines.append('    } else {')
+                lines.append(f'        any _fv_{fld_name} = _v["{fld_name}"];')
+                if is_opt:
+                    lines.append(f'        if (_fv_{fld_name} != null) {{')
+                else:
+                    lines.append(f'        if (_fv_{fld_name} == null) {{ throw("[Cryo JSON] invalid field \'{fld_name}\' for type \'{base}\': expected {fld_type}"); }}')
+                if fbase == 'int':
+                    lines.append(f'            if (typeof(_fv_{fld_name}) != "int") {{ throw("[Cryo JSON] invalid field \'{fld_name}\' for type \'{base}\': expected {fld_type}"); }}')
+                elif fbase == 'number':
+                    lines.append(f'            string _ft_{fld_name} = typeof(_fv_{fld_name}); if (_ft_{fld_name} != "int" && _ft_{fld_name} != "number") {{ throw("[Cryo JSON] invalid field \'{fld_name}\' for type \'{base}\': expected {fld_type}"); }}')
+                elif fbase == 'string':
+                    lines.append(f'            if (typeof(_fv_{fld_name}) != "string") {{ throw("[Cryo JSON] invalid field \'{fld_name}\' for type \'{base}\': expected {fld_type}"); }}')
+                elif fbase == 'bool':
+                    lines.append(f'            if (typeof(_fv_{fld_name}) != "bool") {{ throw("[Cryo JSON] invalid field \'{fld_name}\' for type \'{base}\': expected {fld_type}"); }}')
+                elif fbase.endswith('[]') or fbase.startswith('map<') or fbase in self._struct_field_types:
+                    sub_idx = self._json_validator(fbase)
+                    if sub_idx is not None:
+                        lines.append(f'            __jval_{sub_idx}(_fv_{fld_name});')
+                if is_opt:
+                    lines.append('        }')
+                lines.append('    }')
+        lines.append("    return _v;")
+        lines.append("}")
+
+        from lexer import Lexer as _Lexer
+        from parser import Parser as _Parser
+        prog = _Parser(_Lexer('\n'.join(lines)).tokenize()).parse()
+        fn_decl = prog.statements[0]
+        self._pending_lambdas[pending_slot] = (fname, fn_decl.params, fn_decl.body)
+        return idx
 
     def _compile_lambda(self, lam: Lambda):
         """Reserve a function index for a lambda and queue its body, so its
@@ -519,6 +660,7 @@ class CodeGenPyro:
         elif isinstance(n, VarDecl):            self._var(n)
         elif isinstance(n, Assignment):         self._assign(n)
         elif isinstance(n, IndexAssignment):    self._index_assign(n)
+        elif isinstance(n, FieldAssignment):    self._field_assign(n)
         elif isinstance(n, CompoundAssignment): self._compound(n)
         elif isinstance(n, Increment):          self._incr(n)
         elif isinstance(n, Return):             self._return(n)
@@ -535,6 +677,8 @@ class CodeGenPyro:
         elif isinstance(n, TryCatch):           self._try(n)
         elif isinstance(n, (SafetyBlock, Block)):
             for s in n.body: self._stmt(s)
+        elif isinstance(n, ForeignBlock):
+            self._foreign_block(n)
         elif isinstance(n, CallExpr) and n.callee == 'throw':
             arg = n.args[0] if n.args else Literal('null', None)
             self._expr(arg); self._emit(OP_THROW)
@@ -545,6 +689,78 @@ class CodeGenPyro:
         else:
             raise CodeGenPyroError(
                 f"'{type(n).__name__}' not supported in the pyro backend (use --backend go).")
+
+    def _foreign_block(self, n: ForeignBlock):
+        """Phase 18 — Execute bridged foreign blocks (>Python, >Node, >Shell)
+        directly on the Pyro VM via native 80 (`polyglot_exec`), passing any
+        `<k = v>` structure parameters as JSON in `CRYO_INPUT` / stdin."""
+        lang = n.lang.strip().lower()
+        if lang not in _BRIDGED_FOREIGN_LANGS:
+            raise CodeGenPyroError(
+                f"foreign block '>{n.lang}(...)' is not supported in the pyro backend "
+                f"(use --backend {lang} or bridged languages: python, node, shell).")
+        # Build input JSON from optional <k = v> bindings
+        if n.params:
+            pairs = [(Literal('string', k), Identifier(v)) for k, v in n.params]
+            in_expr = CallExpr('json_encode', [MapLiteral(pairs)], line=getattr(n, 'line', 0))
+        else:
+            in_expr = Literal('string', '{}')
+        # Call polyglot_exec(lang, code, input_json), store into temp local,
+        # print stdout (if any) and throw on non-zero exit.
+        tmp = f"__pg_{len(self._cur.locals)}"
+        slot = self._slot(tmp)
+        self._expr(CallExpr('polyglot_exec', [
+            Literal('string', lang),
+            Literal('string', n.code),
+            in_expr,
+        ], line=getattr(n, 'line', 0)))
+        self._emit(OP_STORE, slot)
+        # if (!res["ok"]) { throw("[Polyglot Error] " + res["stderr"]); }
+        l_ok = self._label()
+        self._emit(OP_LOAD, slot)
+        self._emit(OP_CONST, self._const(TAG_STR, 'ok'))
+        self._emit(OP_INDEX)
+        self._emit(OP_JMPT, l_ok)
+        self._emit(OP_CONST, self._const(TAG_STR, f"[Polyglot {lang}] "))
+        self._emit(OP_LOAD, slot)
+        self._emit(OP_CONST, self._const(TAG_STR, 'stderr'))
+        self._emit(OP_INDEX)
+        self._emit(OP_ADD)
+        self._emit(OP_THROW)
+        self._place(l_ok)
+        # if (len(res["stdout"]) > 0) { print(trim_trailing_nl); }
+        out_name = f"__pg_out_{len(self._cur.locals)}"
+        out_slot = self._slot(out_name)
+        self._emit(OP_LOAD, slot)
+        self._emit(OP_CONST, self._const(TAG_STR, 'stdout'))
+        self._emit(OP_INDEX)
+        self._emit(OP_STORE, out_slot)
+        l_done = self._label()
+        self._emit(OP_LOAD, out_slot)
+        self._emit(OP_LEN)
+        self._emit(OP_CONST, self._const(TAG_INT, 0))
+        self._emit(OP_GT)
+        self._emit(OP_JMPF, l_done)
+        # strip a single trailing '\n' (or '\r\n') before OP_PRINT adds '\n'
+        self._expr(CallExpr('replace', [Identifier(out_name), Literal('string', '\r\n'), Literal('string', '\n')]))
+        self._emit(OP_STORE, out_slot)
+        l_nstrip = self._label()
+        self._emit(OP_LOAD, out_slot)
+        self._emit(OP_CONST, self._const(TAG_STR, '\n'))
+        self._emit(OP_NATIVE, (36, 2))  # ends_with
+        self._emit(OP_JMPF, l_nstrip)
+        self._emit(OP_LOAD, out_slot)
+        self._emit(OP_CONST, self._const(TAG_INT, 0))
+        self._emit(OP_LOAD, out_slot)
+        self._emit(OP_LEN)
+        self._emit(OP_CONST, self._const(TAG_INT, 1))
+        self._emit(OP_SUB)
+        self._emit(OP_NATIVE, (18, 3))  # substr
+        self._emit(OP_STORE, out_slot)
+        self._place(l_nstrip)
+        self._emit(OP_LOAD, out_slot)
+        self._emit(OP_PRINT)
+        self._place(l_done)
 
     def _try_is_optional(self, operand) -> bool:
         """Whether `operand?` works on an optional `T?` rather than a Result.
@@ -616,6 +832,13 @@ class CodeGenPyro:
         # cont[key] = val
         self._expr(n.obj)
         self._expr(n.index)
+        self._expr(n.value)
+        self._emit(OP_SETIDX)
+
+    def _field_assign(self, n: FieldAssignment):
+        # obj.field = val (struct is a map at runtime)
+        self._expr(n.obj)
+        self._emit(OP_CONST, self._const(TAG_STR, n.field))
         self._expr(n.value)
         self._emit(OP_SETIDX)
 
@@ -919,9 +1142,13 @@ class CodeGenPyro:
             self._expr(n.operand)
             self._emit(OP_UNWRAP); return
         if isinstance(n, CastExpr):
-            # types are dynamic in the VM: 'expr as T' is identity.
-            # json_decode(s) as T -> decodes to dynamic value (structs
-            # are maps, so field access works by indexing).
+            # Phase 16 / B5 (L-05): validate `json_decode(s) as T` against T's schema.
+            if isinstance(n.expr, CallExpr) and n.expr.callee == 'json_decode':
+                vidx = self._json_validator(n.target_type)
+                self._expr(n.expr)
+                if vidx is not None:
+                    self._emit(OP_CALL, (vidx, 1))
+                return
             self._expr(n.expr); return
         if isinstance(n, BinaryExpr):
             self._binary(n); return
@@ -983,6 +1210,17 @@ class CodeGenPyro:
             self._emit(OP_APPEND); return       # pushes new size
         if m in ('length', 'size'):
             self._expr(n.obj); self._emit(OP_LEN); return
+        if m in self._fn_fields:
+            # `obj.campo(args)` with a function-typed field: read the field
+            # (structs are maps), push the args, CALL_VALUE — the same
+            # sequence as calling any other function value.
+            self._expr(n.obj)
+            self._emit(OP_CONST, self._const(TAG_STR, m))
+            self._emit(OP_INDEX)
+            for a in n.args:
+                self._expr(a)
+            self._emit(OP_CALL_VALUE, len(n.args))
+            return
         raise CodeGenPyroError(
             f"method '.{m}()' not supported in pyro backend.")
 
@@ -1230,6 +1468,28 @@ class CodeGenPyro:
             # pure push followed by POP: eliminates both
             if (i + 1 < n and op in _PUSH_PURE and code[i + 1][0] == OP_POP):
                 i += 2; changed = True; continue
+            # NOT + JMPF -> JMPT, NOT + JMPT -> JMPF (truthiness-identical)
+            if i + 1 < n and op == OP_NOT:
+                nxt = code[i + 1][0]
+                if nxt == OP_JMPF:
+                    out.append((OP_JMPT, code[i + 1][1]))
+                    i += 2; changed = True; continue
+                if nxt == OP_JMPT:
+                    out.append((OP_JMPF, code[i + 1][1]))
+                    i += 2; changed = True; continue
+            # Constant boolean branch folding (e.g. `while (true)` -> bare loop)
+            if i + 1 < n and op in (OP_TRUE, OP_FALSE):
+                nxt = code[i + 1][0]
+                if (op == OP_TRUE and nxt == OP_JMPF) or (op == OP_FALSE and nxt == OP_JMPT):
+                    i += 2; changed = True; continue
+                if (op == OP_FALSE and nxt == OP_JMPF) or (op == OP_TRUE and nxt == OP_JMPT):
+                    out.append((OP_JMP, code[i + 1][1]))
+                    i += 2; changed = True; continue
+            # Redundant double-negation of boolean before conditional jump
+            if (i + 2 < n and op == OP_NOT and code[i + 1][0] == OP_NOT
+                    and code[i + 2][0] in (OP_JMPF, OP_JMPT)):
+                out.append(code[i + 2])
+                i += 3; changed = True; continue
             # JMP to the label immediately ahead (only labels between them)
             if op == OP_JMP:
                 tgt = code[i][1]

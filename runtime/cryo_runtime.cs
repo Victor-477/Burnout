@@ -36,7 +36,7 @@ public static class Cryo {
         // 2.0 prints as "2", not "2.0": the VM renders a float with no
         // fractional part as an integer, and test_parity asserts
         // `print([1.5, 2.0])` as "[1.5, 2]".
-        if (d == System.Math.Floor(d) && System.Math.Abs(d) < 1e15)
+        if (d == 0.0 && BitConverter.DoubleToInt64Bits(d) < 0) return "-0"; if (d == System.Math.Floor(d) && System.Math.Abs(d) < 1e15)
             return ((long)d).ToString(CultureInfo.InvariantCulture);
         return d.ToString("R", CultureInfo.InvariantCulture);
     }
@@ -136,12 +136,16 @@ public static class Cryo {
 
     // ── integer arithmetic ──
 
+    public static T Fault<T>(string msg) { throw new CryoThrow(msg); }
+
     public static long IDiv(long a, long b) {
-        if (b == 0) return Abort<long>("[Cryo Security] DivByZero: integer division");
+        if (b == 0) return Fault<long>("[Cryo Security] DivByZero: integer division");
+        if (a == long.MinValue && b == -1) return Fault<long>("[Cryo Security] Overflow: INT64_MIN / -1");
         return a / b;
     }
     public static long IMod(long a, long b) {
-        if (b == 0) return Abort<long>("[Cryo Security] DivByZero: integer division");
+        if (b == 0) return Fault<long>("[Cryo Security] DivByZero: modulo");
+        if (a == long.MinValue && b == -1) return 0;
         return a % b;
     }
 
@@ -149,7 +153,7 @@ public static class Cryo {
 
     public static T At<T>(List<T> xs, long i) {
         if (i < 0 || i >= xs.Count)
-            return Abort<T>("[Cryo Security] IndexError: index " + i +
+            return Fault<T>("[Cryo Security] IndexError: index " + i +
                             " out of bounds (len=" + xs.Count + ")");
         return xs[(int)i];
     }
@@ -157,25 +161,52 @@ public static class Cryo {
     // match, not to tidy up.
     public static void SetAt<T>(List<T> xs, long i, T v) {
         if (i < 0 || i >= xs.Count) {
-            AbortV("[Cryo Security] IndexError: index " + i + " out of bounds");
+            Fault<int>("[Cryo Security] IndexError: index " + i + " out of bounds");
             return;
         }
         xs[(int)i] = v;
     }
+    private static bool HasSurrogate(string s) {
+        for (int i = 0; i < s.Length; i++) if (char.IsSurrogate(s[i])) return true;
+        return false;
+    }
+    public static long StrLen(string s) {
+        if (s == null) return 0;
+        if (!HasSurrogate(s)) return s.Length;
+        long n = 0;
+        for (int i = 0; i < s.Length; i++) {
+            if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) i++;
+            n++;
+        }
+        return n;
+    }
+    public static long ByteLen(string s) {
+        return s == null ? 0 : Encoding.UTF8.GetByteCount(s);
+    }
     public static string CharAt(string s, long i) {
-        if (s == null || i < 0 || i >= s.Length)
-            return Abort<string>("[Cryo Security] IndexError: string index out of bounds");
-        return s[(int)i].ToString();
+        if (s != null && i >= 0) {
+            if (!HasSurrogate(s)) {
+                if (i < s.Length) return s[(int)i].ToString();
+            } else {
+                long ci = 0;
+                for (int j = 0; j < s.Length; j++) {
+                    int step = (char.IsHighSurrogate(s[j]) && j + 1 < s.Length && char.IsLowSurrogate(s[j + 1])) ? 2 : 1;
+                    if (ci == i) return s.Substring(j, step);
+                    j += step - 1; ci++;
+                }
+            }
+        }
+        return Fault<string>("[Cryo Security] IndexError: string index out of bounds");
     }
 
     // ── optionals ──
 
     public static T Unwrap<T>(Nullable<T> v) where T : struct {
-        if (!v.HasValue) return Abort<T>("[Cryo Security] unwrap of null value");
+        if (!v.HasValue) return Fault<T>("[Cryo Security] unwrap of null value");
         return v.Value;
     }
     public static string UnwrapS(string v) {
-        if (v == null) return Abort<string>("[Cryo Security] unwrap of null value");
+        if (v == null) return Fault<string>("[Cryo Security] unwrap of null value");
         return v;
     }
 
@@ -202,20 +233,35 @@ public static class Cryo {
     public static string Substr(string s, long start, long n) {
         if (s == null) return "";
         if (start < 0) start = 0;
-        if (start > s.Length) start = s.Length;
-        long end = start + (n < 0 ? 0 : n);
-        if (end > s.Length) end = s.Length;
-        return s.Substring((int)start, (int)(end - start));
+        if (n == 0) return "";
+        if (!HasSurrogate(s)) {
+            if (start >= s.Length) return "";
+            if (n < 0) return s.Substring((int)start);
+            int take = (n < s.Length - start) ? (int)n : (s.Length - (int)start);
+            return s.Substring((int)start, take);
+        }
+        int bs = s.Length, be = s.Length;
+        long ci = 0, taken = 0;
+        bool started = false;
+        for (int i = 0; i < s.Length; ) {
+            if (!started && ci == start) { bs = i; started = true; if (n < 0) { be = s.Length; break; } }
+            if (started && n > 0) { if (taken == n) { be = i; break; } taken++; }
+            int step = (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) ? 2 : 1;
+            i += step; ci++;
+        }
+        if (!started || bs >= be) return "";
+        return s.Substring(bs, be - bs);
     }
     public static string SliceStr(string s, long a, long b) {
         if (s == null) return "";
         if (a < 0) a = 0;
-        if (b > s.Length) b = s.Length;
-        if (b < a) b = a;
-        return s.Substring((int)a, (int)(b - a));
+        if (b <= a) return "";
+        return Substr(s, a, b - a);
     }
     public static long Find(string s, string sub) {
-        return s.IndexOf(sub, StringComparison.Ordinal);
+        int idx = s.IndexOf(sub, StringComparison.Ordinal);
+        if (idx < 0) return -1;
+        return !HasSurrogate(s) ? idx : StrLen(s.Substring(0, idx));
     }
     public static string Repeat(string s, long n) {
         if (n <= 0) return "";
@@ -224,16 +270,24 @@ public static class Cryo {
         return sb.ToString();
     }
     public static string PadStart(string s, long w, string p) {
-        if (p == null || p.Length == 0 || s.Length >= w) return s;
+        long sc = StrLen(s), pc = StrLen(p);
+        if (pc == 0 || sc >= w) return s;
+        long need = w - sc;
         var sb = new StringBuilder();
-        while (sb.Length + s.Length < w) sb.Append(p);
-        return sb.ToString().Substring(0, (int)(w - s.Length)) + s;
+        long written = 0;
+        while (written + pc <= need) { sb.Append(p); written += pc; }
+        if (written < need) sb.Append(Substr(p, 0, need - written));
+        return sb.ToString() + s;
     }
     public static string PadEnd(string s, long w, string p) {
-        if (p == null || p.Length == 0 || s.Length >= w) return s;
-        var sb = new StringBuilder(s);
-        while (sb.Length < w) sb.Append(p);
-        return sb.ToString().Substring(0, (int)w);
+        long sc = StrLen(s), pc = StrLen(p);
+        if (pc == 0 || sc >= w) return s;
+        long need = w - sc;
+        var sb = new StringBuilder();
+        long written = 0;
+        while (written + pc <= need) { sb.Append(p); written += pc; }
+        if (written < need) sb.Append(Substr(p, 0, need - written));
+        return s + sb.ToString();
     }
     public static string ReplaceAll(string s, string old, string rep) {
         // ISSUES/17 — an EMPTY needle inserts the replacement at every

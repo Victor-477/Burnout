@@ -163,13 +163,18 @@ _LEX_RE = re.compile(r'Line (\d+), Col (\d+): (.*)', re.S)
 _PARSE_RE = re.compile(r'Line (\d+): (.*)', re.S)
 
 
-def _diag(line0, ch0, ch1, message, severity=1):
+def _diag(line0, ch0, ch1, message, severity=1, code=None, data=None):
     line0 = max(0, line0)
-    return {
+    d = {
         "range": {"start": {"line": line0, "character": max(0, ch0)},
                   "end": {"line": line0, "character": max(ch0, ch1)}},
         "severity": severity, "source": "cryo", "message": message,
     }
+    if code:
+        d["code"] = code
+    if data:
+        d["data"] = data
+    return d
 
 
 def _full_line_diag(text, line1, message):
@@ -178,46 +183,32 @@ def _full_line_diag(text, line1, message):
 
 
 def compute_diagnostics(uri, text):
+    """Consume structured diagnostics from Cryo/diagnostics.py (no regex over text)."""
+    import diagnostics as _dx
+    path = _uri_to_path(uri) if uri else None
+    base = os.path.dirname(path) if path else None
+    sev_map = {"error": 1, "warning": 2, "info": 3}
+    items = _dx.collect_diagnostics(text, path=path, audit=False, base_dir=base)
     diags = []
-    # lexical
-    try:
-        tokens = Lexer(text).tokenize()
-    except LexerError as e:
-        m = _LEX_RE.search(str(e))
-        if m:
-            line0 = max(0, int(m.group(1)) - 1)
-            col0 = max(0, int(m.group(2)) - 1)
-            diags.append(_diag(line0, col0, col0 + 1, m.group(3)))
-        else:
-            diags.append(_diag(0, 0, 1, str(e)))
-        return diags
-    # syntax
-    try:
-        ast = Parser(tokens).parse()
-    except ParseError as e:
-        m = _PARSE_RE.search(str(e))
-        diags.append(_full_line_diag(text, int(m.group(1)), m.group(2)) if m
-                     else _diag(0, 0, 1, str(e)))
-        return diags
-    # modules (best-effort; error becomes diagnostic on line 0)
-    try:
-        base = os.path.dirname(_uri_to_path(uri))
-        resolved = resolve_modules(ast, base)
-    except ModuleError as e:
-        diags.append(_diag(0, 0, 1, f"module: {e}"))
-        resolved = ast
-    # semantics
-    try:
-        for line, msg in semantic.findings(resolved):
-            diags.append(_full_line_diag(text, line, msg) if line
-                         else _diag(0, 0, 1, msg))
-    except Exception as e:                       # never brings down the server
-        diags.append(_diag(0, 0, 1, f"analysis: {e}"))
-    # foreign blocks
-    try:
-        verify_foreign(resolved)
-    except ForeignError as e:
-        diags.append(_diag(0, 0, 1, str(e)))
+    for it in items:
+        line0 = max(0, int(it.get("line", 1)) - 1)
+        ch0 = max(0, int(it.get("column", 1)) - 1)
+        ch1 = max(ch0 + 1, int(it.get("end_column", ch0 + 2)) - 1)
+        msg = it.get("message", "")
+        sugg = it.get("suggestion")
+        if sugg:
+            msg = f"{msg} ({sugg})"
+        data = {}
+        if sugg:
+            data["suggestion"] = sugg
+        if it.get("fix"):
+            data["fix"] = it["fix"]
+        diags.append(_diag(
+            line0, ch0, ch1, msg,
+            severity=sev_map.get(it.get("severity", "error"), 1),
+            code=it.get("code"),
+            data=data or None,
+        ))
     return diags
 
 
