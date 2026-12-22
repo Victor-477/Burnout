@@ -454,7 +454,8 @@ def compile_file(input_path: str,
                  dis: bool = False,
                  run: bool = False,
                  opt_report: bool = False,
-                 show_code: bool = False) -> str:
+                 show_code: bool = False,
+                 emit_pyroa: bool = False) -> str:
 
     if abi is None:
         abi = default_abi()
@@ -466,6 +467,30 @@ def compile_file(input_path: str,
     with open(input_path, 'r', encoding='utf-8') as f:
         source = f.read()
     base_dir = os.path.dirname(os.path.abspath(input_path))
+
+    # ── Phase 24: Direct Markdown (.md) -> .pyroa or `--backend pyroa` ──
+    if input_path.lower().endswith('.md') or backend == 'pyroa':
+        import pyroa as _pyroa
+        if input_path.lower().endswith('.md'):
+            blob = _pyroa.compile_markdown_to_pyroa(source, input_path)
+        else:
+            ast_obj = load_ast(source, base_dir)
+            blob = _pyroa.compile_cryo_to_pyroa(source, input_path, ast=ast_obj)
+        if output_path is None:
+            os.makedirs('build', exist_ok=True)
+            base = os.path.splitext(os.path.basename(input_path))[0]
+            output_path = os.path.join('build', base + '.pyroa')
+        out_dir = os.path.dirname(output_path)
+        if out_dir:
+            os.makedirs(out_dir, exist_ok=True)
+        with open(output_path, 'wb') as f:
+            f.write(blob)
+        if verbose:
+            info = _pyroa.decode_pyroa_bytes(blob)
+            print(f"✓ [PYROA v1] generated: {input_path} → {output_path}  "
+                  f"({info['file_bytes']} bytes, AI-IR {info['ir_bytes']}B vs raw {info['raw_bytes']}B, "
+                  f"savings {info['savings_pct']}%)")
+        return output_path
 
     if show_tokens:
         print("\n── Tokens ──────────────────────────────────")
@@ -625,6 +650,28 @@ def compile_file(input_path: str,
                 'prompt': 'LLM Execution Command (.llm)'}.get(backend, 'native C')
         tam = f"  ({len(code)} bytes)" if isinstance(code, (bytes, bytearray)) else ""
         print(f"✓ [{alvo} / {modo}] generated: {input_path} → {output_path}{tam}")
+
+    # ── Phase 24: Dual output (.pyro + companion .pyroa) for Cryo AI agent programs ──
+    if emit_pyroa or backend == 'pyro':
+        import pyroa as _pyroa
+        if emit_pyroa or _pyroa.has_cryo_ai_instructions(source):
+            try:
+                _ai_ast = load_ast(source, base_dir)
+            except Exception:
+                _ai_ast = None
+            pyroa_path = os.path.splitext(output_path)[0] + '.pyroa'
+            pyro_b = bytes(code) if (backend == 'pyro' and isinstance(code, (bytes, bytearray))) else None
+            pyroa_blob = _pyroa.compile_cryo_to_pyroa(
+                source, input_path, ast=_ai_ast,
+                pyro_path=output_path if backend == 'pyro' else None,
+                pyro_bytes=pyro_b,
+            )
+            with open(pyroa_path, 'wb') as _pf:
+                _pf.write(pyroa_blob)
+            if verbose:
+                _pinfo = _pyroa.decode_pyroa_bytes(pyroa_blob)
+                print(f"✓ [PYROA v1 companion] generated: {pyroa_path}  "
+                      f"({_pinfo['file_bytes']} bytes, sha256={_pinfo['sha256'][:16]}...)")
 
     # ── 10.13 `--emit pyro`: the .html shell is only half the artifact ──
     # It fetches a binary, so that binary has to exist next to it or the page
@@ -809,12 +856,14 @@ def main() -> None:
     ap.add_argument('input', nargs='?', help='Input file (.cryo)')
     ap.add_argument('-o', '--output',  help='Output file (.go/.pyro/.s)')
     ap.add_argument('--backend',
-                    choices=('auto', 'go', 'c', 'asm', 'pyro', 'node', 'python', 'st', 'scl',
+                    choices=('auto', 'go', 'c', 'asm', 'pyro', 'pyroa', 'node', 'python', 'st', 'scl',
                              'wasm', 'csharp', 'cpp', 'frontend', 'llm', 'prompt'),
                     default='go',
-                    help='Backend: go (default), c, asm, pyro, node, wasm, '
+                    help='Backend: go (default), c, asm, pyro, pyroa (AI-native instruction binary), node, wasm, '
                          'frontend (assemble html/javascript/CSS blocks into a '
                          'page), or auto (choose the best for the program)')
+    ap.add_argument('--emit-pyroa', action='store_true',
+                    help='Always emit a companion .pyroa AI instruction binary alongside the compiled output')
     ap.add_argument('--assets', metavar='DIR', default=None,
                     help='embed every file under DIR into the .pyro, readable '
                          'at runtime with asset("name") (roadmap 11.9)')
@@ -929,6 +978,7 @@ def main() -> None:
                 sign_key    = load_sign_key(args.sign) if args.sign else None,
                 dis         = args.dis,
                 run         = args.run,
+                emit_pyroa  = args.emit_pyroa,
             )
         except (CodeGenAsmError, CodeGenGoError, CodeGenPyroError, CodeGenNodeError,
                 CodeGenWasmError, CodeGenCppError, CodeGenCSharpError, CodeGenPythonError,
@@ -1020,6 +1070,7 @@ def main() -> None:
             run         = args.run,
             opt_report  = args.opt_report,
             show_code   = args.show_code,
+            emit_pyroa  = args.emit_pyroa,
         )
     except LexerError     as e:
         # `path` is set when the error is in an imported module (L-15).

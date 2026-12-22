@@ -98,5 +98,9 @@ if __name__ == '__main__':
         # Phase 18 — generate Python/Node/Go/C host bindings for a Cryo/.pyro module
         import bindgen as _bindgen
         sys.exit(_bindgen.main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'pyroa':
+        # Phase 24 — compile/inspect/decode/verify AI-native .pyroa instruction files
+        import pyroa as _pyroa
+        sys.exit(_pyroa.main(sys.argv[2:]))
     else:
         main()
