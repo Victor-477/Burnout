@@ -212,6 +212,13 @@ NATIVES = {
     'surf_blit':        (117, 4),
     'surf_save_bmp':    (118, 2),
     'surf_free':        (119, 1),
+    # ── Phase 26: production cryptography (SHA-512, PBKDF2, AES-256-GCM AEAD, Base64URL) ──
+    'sha512':           (120, 1),
+    'pbkdf2_sha256':    (121, 4),
+    'aes_gcm_encrypt':  (122, 3),
+    'aes_gcm_decrypt':  (123, 3),
+    'base64url_encode': (124, 1),
+    'base64url_decode': (125, 1),
 }
 
 _BRIDGED_FOREIGN_LANGS = {

@@ -267,6 +267,8 @@ class TypeEnv:
                        'pyro_args': 'string[]', 'pyro_time': 'int',
                        'pyro_read': 'string', 'pyro_write_file': 'bool',
                        'append_file': 'bool', 'sha256': 'string', 'hmac_sha256': 'string', 'random_token': 'string', 'typeof': 'string', 'byte_len': 'int',
+                       'sha512': 'string', 'pbkdf2_sha256': 'string', 'aes_gcm_encrypt': 'string', 'aes_gcm_decrypt': 'string',
+                       'base64url_encode': 'string', 'base64url_decode': 'string',
                        'read_bytes': 'int[]', 'self_exe': 'string', 'run_pyro': 'int',
                        'pyro_run_capture': 'map<string,any>', 'pyro_call': 'map<string,any>', 'polyglot_exec': 'map<string,any>',
                        'cpu_count': 'int', 'thread_spawn': 'int', 'thread_join': 'any',
@@ -989,6 +991,68 @@ class CodeGenGo:
                   "\tvar s T",
                   "\tfor _, v := range a { s += v }",
                   "\treturn s", "}", ""]
+        if 'crypto_adv' in self._helpers:
+            self._imports.update(('crypto/aes', 'crypto/cipher', 'crypto/hmac', 'crypto/rand',
+                                  'crypto/sha256', 'crypto/sha512', 'encoding/base64', 'encoding/hex', 'strings'))
+            H += [
+                "func cryoSha512(s string) string { h := sha512.Sum512([]byte(s)); return hex.EncodeToString(h[:]) }",
+                "func cryoPbkdf2Sha256(pw, salt string, iters, dkLen int64) string {",
+                "\tif iters < 1 || iters > 1000000 || dkLen < 1 || dkLen > 64 {",
+                '\t\tpanic("[Cryo Crypto] pbkdf2_sha256: invalid parameters (iterations 1..1000000, dk_len 1..64)")',
+                "\t}",
+                "\tpb, sb := []byte(pw), []byte(salt)",
+                "\tnumBlocks := int((dkLen + 31) / 32)",
+                "\tdk := make([]byte, 0, numBlocks*32)",
+                "\tvar blk [4]byte",
+                "\tfor b := 1; b <= numBlocks; b++ {",
+                "\t\tprf := hmac.New(sha256.New, pb)",
+                "\t\tprf.Write(sb)",
+                "\t\tblk[0], blk[1], blk[2], blk[3] = byte(b>>24), byte(b>>16), byte(b>>8), byte(b)",
+                "\t\tprf.Write(blk[:])",
+                "\t\tu := prf.Sum(nil)",
+                "\t\tt := make([]byte, len(u)); copy(t, u)",
+                "\t\tfor i := int64(2); i <= iters; i++ {",
+                "\t\t\tprf.Reset(); prf.Write(u); u = prf.Sum(u[:0])",
+                "\t\t\tfor j := range t { t[j] ^= u[j] }",
+                "\t\t}",
+                "\t\tdk = append(dk, t...)",
+                "\t}",
+                "\treturn hex.EncodeToString(dk[:int(dkLen)])",
+                "}",
+                "func cryoAesGcmEncrypt(keyHex, pt, aad string) string {",
+                "\tkey, err := hex.DecodeString(strings.TrimSpace(keyHex))",
+                '\tif err != nil || len(key) != 32 { panic("[Cryo Crypto] aes_gcm: key must be 64 hex chars (32 bytes)") }',
+                "\tptb := []byte(pt)",
+                '\tif len(ptb) > 33554432 { panic("[Cryo Security] ResourceLimit: aes_gcm_encrypt exceeds max plaintext (32MB)") }',
+                '\tblock, err := aes.NewCipher(key); if err != nil { panic("[Cryo Crypto] aes_gcm_encrypt: cipher init failed") }',
+                '\tgcm, err := cipher.NewGCM(block); if err != nil { panic("[Cryo Crypto] aes_gcm_encrypt: gcm init failed") }',
+                "\tnonce := make([]byte, 12)",
+                '\tif _, err := rand.Read(nonce); err != nil { panic("[Cryo Crypto] aes_gcm_encrypt: CSPRNG failed") }',
+                "\tsealed := gcm.Seal(nil, nonce, ptb, []byte(aad))",
+                "\tct, tag := sealed[:len(sealed)-16], sealed[len(sealed)-16:]",
+                '\treturn "v1:" + hex.EncodeToString(nonce) + ":" + hex.EncodeToString(ct) + ":" + hex.EncodeToString(tag)',
+                "}",
+                "func cryoAesGcmDecrypt(keyHex, ctStr, aad string) string {",
+                "\tkey, err := hex.DecodeString(strings.TrimSpace(keyHex))",
+                '\tif err != nil || len(key) != 32 { panic("[Cryo Crypto] aes_gcm: key must be 64 hex chars (32 bytes)") }',
+                '\tparts := strings.Split(strings.TrimSpace(ctStr), ":")',
+                '\tif len(parts) != 4 || parts[0] != "v1" { panic("[Cryo Crypto] aes_gcm_decrypt: authentication failed") }',
+                "\tnonce, e1 := hex.DecodeString(parts[1]); ct, e2 := hex.DecodeString(parts[2]); tag, e3 := hex.DecodeString(parts[3])",
+                '\tif e1 != nil || e2 != nil || e3 != nil || len(nonce) != 12 || len(tag) != 16 { panic("[Cryo Crypto] aes_gcm_decrypt: authentication failed") }',
+                '\tblock, err := aes.NewCipher(key); if err != nil { panic("[Cryo Crypto] aes_gcm_decrypt: authentication failed") }',
+                '\tgcm, err := cipher.NewGCM(block); if err != nil { panic("[Cryo Crypto] aes_gcm_decrypt: authentication failed") }',
+                "\tcomb := make([]byte, len(ct)+len(tag)); copy(comb, ct); copy(comb[len(ct):], tag)",
+                '\tpt, err := gcm.Open(nil, nonce, comb, []byte(aad)); if err != nil { panic("[Cryo Crypto] aes_gcm_decrypt: authentication failed") }',
+                "\treturn string(pt)",
+                "}",
+                "func cryoBase64UrlEncode(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }",
+                "func cryoBase64UrlDecode(s string) string {",
+                '\traw := strings.TrimRight(strings.TrimSpace(s), "=")',
+                '\tb, err := base64.RawURLEncoding.DecodeString(raw); if err != nil { panic("[Cryo Crypto] base64url_decode: invalid base64url") }',
+                "\treturn string(b)",
+                "}",
+                "",
+            ]
         if 'jsonenc' in self._helpers:
             # 12.10 — json.Marshal sorts MAP keys but emits a struct's fields in
             # declaration order, so `json_encode(p)` on a struct disagreed with
@@ -2534,6 +2598,10 @@ class CodeGenGo:
             # `return [1, 2, 3]` in a `-> int[]` function: the literal must be
             # []int64{…}, not []any{…}, or Go rejects the return statement.
             self._emit(f"return {self._array_literal(n.value, self._cur_fn_ret)}")
+        elif isinstance(n.value, MapLiteral):
+            # Phase 26: `return { "k": v }` in a `-> map<K, V>` function must use
+            # the declared return map type, not map[any]any{…}.
+            self._emit(f"return {self._map_literal(n.value, self._cur_fn_ret)}")
         else:
             self._emit(f"return {self._expr(n.value)}")
 
@@ -3044,6 +3112,8 @@ class CodeGenGo:
     def _map_literal(self, node: MapLiteral, map_type: Optional[str]) -> str:
         if map_type and is_map(map_type):
             gt = go_type(map_type)
+        elif node.pairs and all(self.te.infer(k) == 'string' for k, _v in node.pairs):
+            gt = "map[string]any"
         else:
             gt = "map[any]any"   # no target type: generic fallback
         pairs = ', '.join(f"{self._expr(k)}: {self._expr(v)}" for k, v in node.pairs)
@@ -3562,6 +3632,24 @@ class CodeGenGo:
             return (f"func() string {{ n := {self._expr(a[0])}; if n <= 0 {{ return \"\" }}; "
                     f"b := make([]byte, n); if _, err := rand.Read(b); err != nil {{ panic(err) }}; "
                     f"return hex.EncodeToString(b) }}()")
+        if c == 'sha512' and len(a) == 1:
+            self._helpers.add('crypto_adv')
+            return f"cryoSha512({self._expr(a[0])})"
+        if c == 'pbkdf2_sha256' and len(a) == 4:
+            self._helpers.add('crypto_adv')
+            return f"cryoPbkdf2Sha256({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])}, {self._expr(a[3])})"
+        if c == 'aes_gcm_encrypt' and len(a) == 3:
+            self._helpers.add('crypto_adv')
+            return f"cryoAesGcmEncrypt({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])})"
+        if c == 'aes_gcm_decrypt' and len(a) == 3:
+            self._helpers.add('crypto_adv')
+            return f"cryoAesGcmDecrypt({self._expr(a[0])}, {self._expr(a[1])}, {self._expr(a[2])})"
+        if c == 'base64url_encode' and len(a) == 1:
+            self._helpers.add('crypto_adv')
+            return f"cryoBase64UrlEncode({self._expr(a[0])})"
+        if c == 'base64url_decode' and len(a) == 1:
+            self._helpers.add('crypto_adv')
+            return f"cryoBase64UrlDecode({self._expr(a[0])})"
         if c == 'typeof' and len(a) == 1:
             self._helpers.add('jsonval')
             return f"cryoTypeOf({self._expr(a[0])})"

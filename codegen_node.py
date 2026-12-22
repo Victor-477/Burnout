@@ -275,6 +275,53 @@ class CodeGenNode:
 
     def _helper_defs(self) -> List[str]:
         H: List[str] = []
+        if 'crypto_adv' in self._helpers:
+            H += [
+                "function _cryoPbkdf2Sha256(pw, salt, iters, dkLen) {",
+                "  const it = Number(iters), dk = Number(dkLen);",
+                "  if (!Number.isInteger(it) || it < 1 || it > 1000000 || !Number.isInteger(dk) || dk < 1 || dk > 64)",
+                "    throw '[Cryo Crypto] pbkdf2_sha256: invalid parameters (iterations 1..1000000, dk_len 1..64)';",
+                "  return crypto.pbkdf2Sync(String(pw), String(salt), it, dk, 'sha256').toString('hex');",
+                "}",
+                "function _cryoHexBytes(s) {",
+                "  const t = String(s).trim();",
+                "  if (t.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(t)) return null;",
+                "  return Buffer.from(t, 'hex');",
+                "}",
+                "function _cryoAesGcmEncrypt(keyHex, pt, aad) {",
+                "  const key = _cryoHexBytes(keyHex);",
+                "  if (!key || key.length !== 32) throw '[Cryo Crypto] aes_gcm: key must be 64 hex chars (32 bytes)';",
+                "  const ptb = Buffer.from(String(pt), 'utf8');",
+                "  if (ptb.length > 33554432) throw '[Cryo Security] ResourceLimit: aes_gcm_encrypt exceeds max plaintext (32MB)';",
+                "  const nonce = crypto.randomBytes(12);",
+                "  const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);",
+                "  cipher.setAAD(Buffer.from(String(aad), 'utf8'));",
+                "  const ct = Buffer.concat([cipher.update(ptb), cipher.final()]);",
+                "  const tag = cipher.getAuthTag();",
+                "  return 'v1:' + nonce.toString('hex') + ':' + ct.toString('hex') + ':' + tag.toString('hex');",
+                "}",
+                "function _cryoAesGcmDecrypt(keyHex, ctStr, aad) {",
+                "  const key = _cryoHexBytes(keyHex);",
+                "  if (!key || key.length !== 32) throw '[Cryo Crypto] aes_gcm: key must be 64 hex chars (32 bytes)';",
+                "  const parts = String(ctStr).trim().split(':');",
+                "  if (parts.length !== 4 || parts[0] !== 'v1') throw '[Cryo Crypto] aes_gcm_decrypt: authentication failed';",
+                "  const nonce = _cryoHexBytes(parts[1]), ct = _cryoHexBytes(parts[2]), tag = _cryoHexBytes(parts[3]);",
+                "  if (!nonce || nonce.length !== 12 || !ct || !tag || tag.length !== 16) throw '[Cryo Crypto] aes_gcm_decrypt: authentication failed';",
+                "  try {",
+                "    const dec = crypto.createDecipheriv('aes-256-gcm', key, nonce);",
+                "    dec.setAAD(Buffer.from(String(aad), 'utf8'));",
+                "    dec.setAuthTag(tag);",
+                "    return Buffer.concat([dec.update(ct), dec.final()]).toString('utf8');",
+                "  } catch (e) { throw '[Cryo Crypto] aes_gcm_decrypt: authentication failed'; }",
+                "}",
+                "function _cryoBase64UrlEncode(s) { return Buffer.from(String(s), 'utf8').toString('base64url'); }",
+                "function _cryoBase64UrlDecode(s) {",
+                "  const raw = String(s).trim().replace(/=+$/, '');",
+                "  if (!/^[A-Za-z0-9_-]*$/.test(raw) || raw.length % 4 === 1) throw '[Cryo Crypto] base64url_decode: invalid base64url';",
+                "  return Buffer.from(raw, 'base64url').toString('utf8');",
+                "}",
+                "",
+            ]
         if 'gfx' in self._helpers:
             H += [
                 "let _cryoGfxId = 0n; const _cryoFBufs = new Map(); const _cryoSurfs = new Map();",
@@ -1390,6 +1437,24 @@ class CodeGenNode:
         if c == 'random_token' and len(a) == 1:
             self._require('crypto')
             return f"(Number({A(0)}) <= 0 ? '' : crypto.randomBytes(Math.trunc(Number({A(0)}))).toString('hex'))"
+        if c == 'sha512' and len(a) == 1:
+            self._require('crypto')
+            return f"crypto.createHash('sha512').update(String({A(0)}), 'utf8').digest('hex')"
+        if c == 'pbkdf2_sha256' and len(a) == 4:
+            self._require('crypto'); self._helpers.add('crypto_adv')
+            return f"_cryoPbkdf2Sha256({A(0)}, {A(1)}, {A(2)}, {A(3)})"
+        if c == 'aes_gcm_encrypt' and len(a) == 3:
+            self._require('crypto'); self._helpers.add('crypto_adv')
+            return f"_cryoAesGcmEncrypt({A(0)}, {A(1)}, {A(2)})"
+        if c == 'aes_gcm_decrypt' and len(a) == 3:
+            self._require('crypto'); self._helpers.add('crypto_adv')
+            return f"_cryoAesGcmDecrypt({A(0)}, {A(1)}, {A(2)})"
+        if c == 'base64url_encode' and len(a) == 1:
+            self._helpers.add('crypto_adv')
+            return f"_cryoBase64UrlEncode({A(0)})"
+        if c == 'base64url_decode' and len(a) == 1:
+            self._helpers.add('crypto_adv')
+            return f"_cryoBase64UrlDecode({A(0)})"
         if c == 'typeof' and len(a) == 1:
             self._helpers.add('jsonval')
             return f"cryoTypeOf({A(0)})"
