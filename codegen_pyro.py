@@ -291,6 +291,7 @@ class CodeGenPyro:
         self._cur: Optional[_Func] = None
         self._nlabels = 0
         self._loop_stack: List = []        # (break_label, continue_label)
+        self._try_depth = 0                # active OP_TRYPUSH nesting inside current fn
         self._structs: Dict[str, List[str]] = {}
         self._struct_field_types: Dict[str, List[Tuple[str, str]]] = {}
         self._json_validators: Dict[str, int] = {}
@@ -967,6 +968,8 @@ class CodeGenPyro:
             self._expr(n.value)
         else:
             self._emit(OP_NULL)
+        for _ in range(self._try_depth):
+            self._emit(OP_TRYPOP)
         self._emit(OP_RET)
 
     def _if(self, n: If):
@@ -1130,8 +1133,10 @@ class CodeGenPyro:
         l_finally = self._label()
         slot = self._slot(n.catch_name) if n.catch_name else _NO_SLOT
         self._emit(OP_TRYPUSH, (l_catch, slot))
+        self._try_depth += 1
         for s in n.try_body:
             self._stmt(s)
+        self._try_depth -= 1
         self._emit(OP_TRYPOP)
         self._emit(OP_JMP, l_finally)
         self._place(l_catch)             # the thrown value has already been saved in the slot
