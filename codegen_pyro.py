@@ -1544,21 +1544,47 @@ class CodeGenPyro:
         return out, changed
 
     def _peephole_pass(self, code):
-        out, i, changed = [], 0, False
+        # Phase 25: map label.id -> next real instruction index (skipping labels/line markers)
+        # so jump-to-jump chains (JMP -> JMP, JMPF/JMPT -> JMP) collapse in O(n).
         n = len(code)
+        lbl_target = {}
+        for idx, (op, arg) in enumerate(code):
+            if op == -1:
+                j = idx + 1
+                while j < n and code[j][0] in (-1, -2):
+                    j += 1
+                if j < n and code[j][0] == OP_JMP:
+                    lbl_target[arg.id] = code[j][1]
+
+        def _chase(lbl):
+            seen = {lbl.id}
+            cur = lbl
+            for _ in range(8):
+                nxt = lbl_target.get(cur.id)
+                if nxt is None or nxt.id in seen:
+                    break
+                seen.add(nxt.id)
+                cur = nxt
+            return cur
+
+        out, i, changed = [], 0, False
         while i < n:
             op = code[i][0]
             # pure push followed by POP: eliminates both
             if (i + 1 < n and op in _PUSH_PURE and code[i + 1][0] == OP_POP):
                 i += 2; changed = True; continue
+            # Self-assignment no-op: LOAD slot ; STORE slot -> eliminated
+            if (i + 1 < n and op == OP_LOAD and code[i + 1][0] == OP_STORE
+                    and code[i][1] == code[i + 1][1]):
+                i += 2; changed = True; continue
             # NOT + JMPF -> JMPT, NOT + JMPT -> JMPF (truthiness-identical)
             if i + 1 < n and op == OP_NOT:
                 nxt = code[i + 1][0]
                 if nxt == OP_JMPF:
-                    out.append((OP_JMPT, code[i + 1][1]))
+                    out.append((OP_JMPT, _chase(code[i + 1][1])))
                     i += 2; changed = True; continue
                 if nxt == OP_JMPT:
-                    out.append((OP_JMPF, code[i + 1][1]))
+                    out.append((OP_JMPF, _chase(code[i + 1][1])))
                     i += 2; changed = True; continue
             # Constant boolean branch folding (e.g. `while (true)` -> bare loop)
             if i + 1 < n and op in (OP_TRUE, OP_FALSE):
@@ -1566,13 +1592,20 @@ class CodeGenPyro:
                 if (op == OP_TRUE and nxt == OP_JMPF) or (op == OP_FALSE and nxt == OP_JMPT):
                     i += 2; changed = True; continue
                 if (op == OP_FALSE and nxt == OP_JMPF) or (op == OP_TRUE and nxt == OP_JMPT):
-                    out.append((OP_JMP, code[i + 1][1]))
+                    out.append((OP_JMP, _chase(code[i + 1][1])))
                     i += 2; changed = True; continue
             # Redundant double-negation of boolean before conditional jump
             if (i + 2 < n and op == OP_NOT and code[i + 1][0] == OP_NOT
                     and code[i + 2][0] in (OP_JMPF, OP_JMPT)):
-                out.append(code[i + 2])
+                out.append((code[i + 2][0], _chase(code[i + 2][1])))
                 i += 3; changed = True; continue
+            # Jump-to-jump threading on JMP / JMPF / JMPT
+            if op in (OP_JMP, OP_JMPF, OP_JMPT):
+                orig = code[i][1]
+                chased = _chase(orig)
+                if chased is not orig:
+                    code[i] = (op, chased)
+                    changed = True
             # JMP to the label immediately ahead (only labels between them)
             if op == OP_JMP:
                 tgt = code[i][1]

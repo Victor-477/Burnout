@@ -102,5 +102,46 @@ if __name__ == '__main__':
         # Phase 24 — compile/inspect/decode/verify AI-native .pyroa instruction files
         import pyroa as _pyroa
         sys.exit(_pyroa.main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == 'plan':
+        # Phase 25 — deterministic compiler decision planner (workload, routing, pass schedule)
+        import json as _json
+        import planner as _planner
+        import compiler as _cc
+        rest = sys.argv[2:]
+        if not rest or rest[0] in ('-h', '--help'):
+            print("Usage: cryoc plan <file.cryo> [--profile balanced|speed|size|portable|strict] [--sandbox] [--emit-only] [--no-opt] [--json]")
+            sys.exit(0)
+        in_path = rest[0]
+        prof = 'balanced'
+        sb = False
+        eo = False
+        opt = True
+        as_json = False
+        i = 1
+        while i < len(rest):
+            if rest[i] == '--profile' and i + 1 < len(rest):
+                prof = rest[i + 1]; i += 2
+            elif rest[i].startswith('--profile='):
+                prof = rest[i].split('=', 1)[1]; i += 1
+            elif rest[i] == '--sandbox':
+                sb = True; i += 1
+            elif rest[i] == '--emit-only':
+                eo = True; i += 1
+            elif rest[i] == '--no-opt':
+                opt = False; i += 1
+            elif rest[i] == '--json':
+                as_json = True; i += 1
+            else:
+                i += 1
+        with open(in_path, 'r', encoding='utf-8') as _f:
+            _src = _f.read()
+        _ast = _cc.load_ast(_src, os.path.dirname(os.path.abspath(in_path)))
+        _plan = _planner.plan_compilation(_ast, source=_src, profile=prof,
+                                          sandbox=sb, emit_only=eo, optimize=opt)
+        if as_json:
+            print(_json.dumps(_plan.to_dict(), ensure_ascii=False, indent=2))
+        else:
+            print(_planner.format_plan(_plan, in_path))
+        sys.exit(0)
     else:
         main()
