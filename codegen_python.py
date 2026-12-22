@@ -497,6 +497,205 @@ def _cryo_typeof(v):
     if callable(v): return "fn"
     return "unknown"
 
+_CRYO_GFX_ID = 0
+_CRYO_FBUFS = {}
+_CRYO_SURFS = {}
+
+def _cryo_fbuf_new(n):
+    global _CRYO_GFX_ID
+    sz = max(0, int(n))
+    if sz > 16777216:
+        raise RuntimeError("[Cryo Security] ResourceLimit: fbuf_new exceeds max elements (16777216)")
+    _CRYO_GFX_ID += 1
+    _CRYO_FBUFS[_CRYO_GFX_ID] = [0.0] * sz
+    return _CRYO_GFX_ID
+
+def _cryo_fbuf_get(h, i):
+    b = _CRYO_FBUFS.get(int(h))
+    ix = int(i)
+    return b[ix] if (b is not None and 0 <= ix < len(b)) else 0.0
+
+def _cryo_fbuf_set(h, i, v):
+    b = _CRYO_FBUFS.get(int(h))
+    ix = int(i)
+    if b is not None and 0 <= ix < len(b): b[ix] = float(v)
+
+def _cryo_fbuf_len(h):
+    b = _CRYO_FBUFS.get(int(h))
+    return len(b) if b is not None else 0
+
+def _cryo_fbuf_free(h):
+    _CRYO_FBUFS.pop(int(h), None)
+
+def _cryo_blend_argb(dst, src):
+    src &= 0xFFFFFFFF
+    sa = (src >> 24) & 0xFF
+    if sa == 255: return src
+    if sa == 0: return dst
+    inv = 255 - sa
+    sr, sg, sb = (src >> 16) & 0xFF, (src >> 8) & 0xFF, src & 0xFF
+    dr, dg, db, da = (dst >> 16) & 0xFF, (dst >> 8) & 0xFF, dst & 0xFF, (dst >> 24) & 0xFF
+    orr = (sr * sa + dr * inv + 127) // 255
+    og = (sg * sa + dg * inv + 127) // 255
+    ob = (sb * sa + db * inv + 127) // 255
+    oa = min(255, sa + (da * inv + 127) // 255)
+    return (oa << 24) | (orr << 16) | (og << 8) | ob
+
+def _cryo_surf_new(w, h):
+    global _CRYO_GFX_ID
+    w, h = max(1, int(w)), max(1, int(h))
+    if w > 8192 or h > 8192 or w * h > 16777216:
+        raise RuntimeError("[Cryo Security] ResourceLimit: surf_new exceeds safe limit (8192x8192 / 16777216 px)")
+    _CRYO_GFX_ID += 1
+    _CRYO_SURFS[_CRYO_GFX_ID] = [w, h, [0] * (w * h), [float('inf')] * (w * h)]
+    return _CRYO_GFX_ID
+
+def _cryo_surf_clear(h, col):
+    s = _CRYO_SURFS.get(int(h))
+    if not s: return
+    n = s[0] * s[1]
+    s[2] = [int(col) & 0xFFFFFFFF] * n
+    s[3] = [float('inf')] * n
+
+def _cryo_surf_set(h, x, y, col):
+    s = _CRYO_SURFS.get(int(h))
+    if not s: return
+    xi, yi = int(x), int(y)
+    if 0 <= xi < s[0] and 0 <= yi < s[1]:
+        idx = yi * s[0] + xi
+        s[2][idx] = _cryo_blend_argb(s[2][idx], int(col))
+
+def _cryo_surf_get(h, x, y):
+    s = _CRYO_SURFS.get(int(h))
+    if not s: return 0
+    xi, yi = int(x), int(y)
+    return s[2][yi * s[0] + xi] if (0 <= xi < s[0] and 0 <= yi < s[1]) else 0
+
+def _cryo_surf_rect(h, x, y, rw, rh, col):
+    s = _CRYO_SURFS.get(int(h))
+    if not s or rw <= 0 or rh <= 0: return
+    w, hh, pix = s[0], s[1], s[2]
+    x0, y0 = max(0, int(x)), max(0, int(y))
+    x1, y1 = min(w, int(x) + int(rw)), min(hh, int(y) + int(rh))
+    c = int(col) & 0xFFFFFFFF
+    for py in range(y0, y1):
+        b = py * w
+        for px in range(x0, x1):
+            pix[b + px] = _cryo_blend_argb(pix[b + px], c)
+
+def _cryo_surf_line(h, x0, y0, x1, y1, col):
+    s = _CRYO_SURFS.get(int(h))
+    if not s: return
+    x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
+    dx, dy = abs(x1 - x0), abs(y1 - y0)
+    sx, sy = (1 if x0 < x1 else -1), (1 if y0 < y1 else -1)
+    err = dx - dy
+    c = int(col) & 0xFFFFFFFF
+    while True:
+        if 0 <= x0 < s[0] and 0 <= y0 < s[1]:
+            idx = y0 * s[0] + x0
+            s[2][idx] = _cryo_blend_argb(s[2][idx], c)
+        if x0 == x1 and y0 == y1: break
+        e2 = err * 2
+        if e2 > -dy: err -= dy; x0 += sx
+        if e2 < dx: err += dx; y0 += sy
+
+def _cryo_surf_circle(h, cx, cy, r, col):
+    s = _CRYO_SURFS.get(int(h))
+    if not s or r < 0: return
+    cx, cy, r = int(cx), int(cy), int(r)
+    c = int(col) & 0xFFFFFFFF
+    for py in range(max(0, cy - r), min(s[1], cy + r + 1)):
+        dy = py - cy
+        rem = r * r - dy * dy
+        if rem < 0: continue
+        sp = int(_math.sqrt(rem))
+        b = py * s[0]
+        for px in range(max(0, cx - sp), min(s[0], cx + sp + 1)):
+            s[2][b + px] = _cryo_blend_argb(s[2][b + px], c)
+
+def _cryo_surf_tri(h, coords, col):
+    s = _CRYO_SURFS.get(int(h))
+    if not s or not coords or len(coords) < 6: return
+    c = int(col) & 0xFFFFFFFF
+    if (c >> 24) & 0xFF == 0: return
+    use_z = len(coords) >= 9
+    if use_z:
+        x0, y0, z0, x1, y1, z1, x2, y2, z2 = [float(coords[i]) for i in range(9)]
+    else:
+        x0, y0, x1, y1, x2, y2 = [float(coords[i]) for i in range(6)]
+        z0 = z1 = z2 = 0.0
+    area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
+    if area == 0: return
+    if area < 0:
+        x1, x2 = x2, x1; y1, y2 = y2, y1; z1, z2 = z2, z1; area = -area
+    inv_a = 1.0 / area
+    w, hh, pix, zbuf = s[0], s[1], s[2], s[3]
+    min_x = max(0, int(_math.floor(min(x0, x1, x2))))
+    max_x = min(w - 1, int(_math.ceil(max(x0, x1, x2))))
+    min_y = max(0, int(_math.floor(min(y0, y1, y2))))
+    max_y = min(hh - 1, int(_math.ceil(max(y0, y1, y2))))
+    for py in range(min_y, max_y + 1):
+        fy = py + 0.5; b = py * w
+        for px in range(min_x, max_x + 1):
+            fx = px + 0.5
+            w0 = (x2 - x1) * (fy - y1) - (y2 - y1) * (fx - x1)
+            w1 = (x0 - x2) * (fy - y2) - (y0 - y2) * (fx - x2)
+            w2 = (x1 - x0) * (fy - y0) - (y1 - y0) * (fx - x0)
+            if w0 >= 0 and w1 >= 0 and w2 >= 0:
+                idx = b + px
+                if use_z:
+                    z = (w0 * z0 + w1 * z1 + w2 * z2) * inv_a
+                    if z >= zbuf[idx]: continue
+                    zbuf[idx] = z
+                pix[idx] = _cryo_blend_argb(pix[idx], c)
+
+def _cryo_surf_blit(dst_h, src_h, dx, dy):
+    dst, src = _CRYO_SURFS.get(int(dst_h)), _CRYO_SURFS.get(int(src_h))
+    if not dst or not src: return
+    dw, dh, dpix = dst[0], dst[1], dst[2]
+    sw, sh, spix = src[0], src[1], src[2]
+    dx0, dy0 = int(dx), int(dy)
+    for r in range(sh):
+        ty = dy0 + r
+        if ty < 0 or ty >= dh: continue
+        for c in range(sw):
+            tx = dx0 + c
+            if tx < 0 or tx >= dw: continue
+            px = spix[r * sw + c]
+            if (px >> 24) & 0xFF:
+                dpix[ty * dw + tx] = _cryo_blend_argb(dpix[ty * dw + tx], px)
+
+def _cryo_surf_save_bmp(h, path):
+    _cryo_sandbox_guard("surf_save_bmp()")
+    s = _CRYO_SURFS.get(int(h))
+    if not s: return False
+    import struct as _st
+    w, hh, pix = s[0], s[1], s[2]
+    stride = (w * 3 + 3) & ~3
+    img_sz = stride * hh
+    buf = bytearray(54 + img_sz)
+    buf[0:2] = b'BM'
+    _st.pack_into('<IHHI', buf, 2, 54 + img_sz, 0, 0, 54)
+    _st.pack_into('<IIIHHII', buf, 14, 40, w, hh, 1, 24, 0, img_sz)
+    for y in range(hh):
+        sr = (hh - 1 - y) * w
+        dof = 54 + y * stride
+        for x in range(w):
+            c = pix[sr + x]
+            buf[dof + x * 3] = c & 0xFF
+            buf[dof + x * 3 + 1] = (c >> 8) & 0xFF
+            buf[dof + x * 3 + 2] = (c >> 16) & 0xFF
+    try:
+        with open(str(path), 'wb') as _f:
+            _f.write(buf)
+        return True
+    except OSError:
+        return False
+
+def _cryo_surf_free(h):
+    _CRYO_SURFS.pop(int(h), None)
+
 
 def _cryo_json_check(val, spec, type_name, structs, field_ctx=None):
     is_opt = spec.endswith('?')
@@ -1508,6 +1707,15 @@ class CodeGenPython:
         if name == 'pad_end': return f"_cryo_pad_end({A(0)}, {A(1)}, {A(2)})"
         if name == 'now_ms': return "int(_time.time() * 1000)"
         if name == 'monotonic_ms': return "int(_time.monotonic() * 1000)"
+        if name == 'monotonic_us': return "(_time.monotonic_ns() // 1000)"
+        if name in ('sin', 'cos', 'tan', 'exp', 'log'):
+            return f"_math.{name}(float({A(0)}))"
+        if name == 'atan2':
+            return f"_math.atan2(float({A(0)}), float({A(1)}))"
+        if name in ('fbuf_new', 'fbuf_get', 'fbuf_set', 'fbuf_len', 'fbuf_free',
+                    'surf_new', 'surf_clear', 'surf_set', 'surf_get', 'surf_rect',
+                    'surf_line', 'surf_circle', 'surf_tri', 'surf_blit', 'surf_save_bmp', 'surf_free'):
+            return f"_cryo_{name}({', '.join(A(i) for i in range(len(a)))})"
         if name == 'random': return "_cryo_random()"
         if name == 'random_int': return f"_cryo_random_int({A(0)}, {A(1)})"
         if name == 'seed': return f"_cryo_seed({A(0)})"

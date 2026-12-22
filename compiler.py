@@ -38,6 +38,7 @@ from parser      import Parser,     ParseError        # CRYO
 from security    import audit_ast,  format_audit      # CRYO
 from foreign     import verify as verify_foreign, ForeignError   # CRYO
 from backends     import select_backend, missing_capabilities   # CRYO
+from planner      import plan_compilation, format_plan, build_pass_schedule, profile_workload, PROFILES  # CRYO (Phase 25)
 from modules      import resolve_modules, ModuleError           # CRYO
 import modules                                                  # CRYO (11.23 cache hooks)
 from semantic     import check as semantic_check, SemanticError  # CRYO
@@ -218,51 +219,44 @@ def compile_source(source: str, backend: str, safe: bool,
                    emit: str = 'html', assets: dict | None = None,
                    use_cache: bool = True, path: str | None = None,
                    sign_key: bytes | None = None,
-                   opt_report: bool = False):
+                   opt_report: bool = False,
+                   profile: str = 'balanced',
+                   pass_schedule=None,
+                   preparsed_ast=None,
+                   preparsed_sources=None):
     """Returns str (go/c/asm/frontend) or bytes (pyro/wasm = binary)."""
-    # ── 11.23: incremental compilation ──────────────────────
-    # The artifact key needs every input, and the imports are only known after
-    # module resolution — so the sources are collected while parsing and the
-    # cache is consulted once they are all in hand. The parse cache pays for
-    # itself on that first pass; the artifact cache skips everything after it.
     import cache as _cache
     settings = {'backend': backend, 'safe': safe, 'abi': abi,
                 'optimize': optimize, 'sandbox': sandbox, 'emit': emit,
+                'profile': profile,
                 'assets': sorted(assets) if assets else None,
-                # 11.14 — a DIGEST of the signing key, never the key. It has to
-                # be in the cache key or a signed build and an unsigned one
-                # would share an entry and the signature would come and go
-                # depending on what was compiled first; but the cache filename
-                # is derived from these settings, so the key itself must not
-                # appear in it.
                 'sign': (__import__('hashlib').sha256(sign_key).hexdigest()[:16]
                          if sign_key else None)}
     art = _cache.ArtifactCache(enabled=(use_cache and not opt_report))
-    read: list = []
-    if use_cache:
-        modules.PARSE_CACHE = _cache.ParseCache(enabled=True)
-        modules.READ_SOURCES = read
+    if preparsed_ast is not None and preparsed_sources is not None:
+        ast = preparsed_ast
+        read = list(preparsed_sources)
     else:
+        read: list = []
+        if use_cache:
+            modules.PARSE_CACHE = _cache.ParseCache(enabled=True)
+            modules.READ_SOURCES = read
+        else:
+            modules.PARSE_CACHE = None
+            modules.READ_SOURCES = None
+        read.append(('<entry>', source))
+
+        ast = load_ast(source, base_dir)
         modules.PARSE_CACHE = None
         modules.READ_SOURCES = None
-    read.append(('<entry>', source))
-
-    ast = load_ast(source, base_dir)
-    modules.PARSE_CACHE = None
-    modules.READ_SOURCES = None
 
     key = art.key(read, settings) if use_cache else None
     if key is not None:
         hit = art.get(key)
         if hit is not None:
             data, warnings = hit
-            # Replay whatever the original compilation printed. Compiling is
-            # not a pure function, and a build that is fast but silent about a
-            # problem the first one reported is a worse build.
             if warnings:
                 sys.stderr.write(warnings)
-            # Text backends are stored as bytes and handed back as text, so a
-            # cached build is indistinguishable from a fresh one.
             return data if backend in ('pyro', 'wasm') else data.decode('utf-8')
 
     # Capture diagnostics so they can be replayed on a later hit.
@@ -273,7 +267,8 @@ def compile_source(source: str, backend: str, safe: bool,
         try:
             out = _compile_resolved(ast, backend, safe, abi, optimize, sandbox,
                                     emit, assets, source, path or base_dir,
-                                    sign_key, opt_report=opt_report)
+                                    sign_key, opt_report=opt_report,
+                                    profile=profile, pass_schedule=pass_schedule)
         finally:
             sys.stderr = real_err
         art.put(key, out if isinstance(out, bytes) else out.encode('utf-8'),
@@ -282,7 +277,8 @@ def compile_source(source: str, backend: str, safe: bool,
 
     return _compile_resolved(ast, backend, safe, abi, optimize, sandbox,
                              emit, assets, source, path or base_dir, sign_key,
-                             opt_report=opt_report)
+                             opt_report=opt_report, profile=profile,
+                             pass_schedule=pass_schedule)
 
 
 class _Tee:
@@ -312,7 +308,9 @@ def _compile_resolved(ast, backend: str, safe: bool, abi: str,
                       optimize: bool, sandbox: bool, emit: str, assets,
                       source: str = None, path: str = None,
                       sign_key: bytes | None = None,
-                      opt_report: bool = False):
+                      opt_report: bool = False,
+                      profile: str = 'balanced',
+                      pass_schedule=None):
     """Everything after module resolution. Split out so the artifact cache can
     skip all of it — that is the 72% the profile showed."""
     ast = monomorphize(ast)
@@ -321,10 +319,14 @@ def _compile_resolved(ast, backend: str, safe: bool, abi: str,
                           # so an error names what was written
     verify_foreign(ast)   # foreign blocks/libraries require `import >Lang<`
     if optimize:
-        # 11.21 / Phase 16 A4 — folding, propagation, CSE, LICM, pruning and
-        # inlining on the AST, so every backend benefits.
+        # 11.21 / Phase 16 A4 / Phase 25 — adaptive pass scheduling driven by
+        # deterministic AST workload analysis and compilation profile.
+        sched = pass_schedule
+        if sched is None:
+            sched = build_pass_schedule(profile_workload(ast, source=source),
+                                        profile=profile, optimize=True)
         events = [] if opt_report else None
-        ast = optimize_ast(ast, report=events)
+        ast = optimize_ast(ast, report=events, schedule=sched)
         if opt_report:
             from optimize import format_report as _fmt_opt
             print(_fmt_opt(events))
@@ -454,7 +456,10 @@ def compile_file(input_path: str,
                  dis: bool = False,
                  run: bool = False,
                  opt_report: bool = False,
-                 show_code: bool = False) -> str:
+                 show_code: bool = False,
+                 emit_pyroa: bool = False,
+                 profile: str = 'balanced',
+                 show_plan: bool = False) -> str:
 
     if abi is None:
         abi = default_abi()
@@ -466,6 +471,30 @@ def compile_file(input_path: str,
     with open(input_path, 'r', encoding='utf-8') as f:
         source = f.read()
     base_dir = os.path.dirname(os.path.abspath(input_path))
+
+    # ── Phase 24: Direct Markdown (.md) -> .pyroa or `--backend pyroa` ──
+    if input_path.lower().endswith('.md') or backend == 'pyroa':
+        import pyroa as _pyroa
+        if input_path.lower().endswith('.md'):
+            blob = _pyroa.compile_markdown_to_pyroa(source, input_path)
+        else:
+            ast_obj = load_ast(source, base_dir)
+            blob = _pyroa.compile_cryo_to_pyroa(source, input_path, ast=ast_obj)
+        if output_path is None:
+            os.makedirs('build', exist_ok=True)
+            base = os.path.splitext(os.path.basename(input_path))[0]
+            output_path = os.path.join('build', base + '.pyroa')
+        out_dir = os.path.dirname(output_path)
+        if out_dir:
+            os.makedirs(out_dir, exist_ok=True)
+        with open(output_path, 'wb') as f:
+            f.write(blob)
+        if verbose:
+            info = _pyroa.decode_pyroa_bytes(blob)
+            print(f"✓ [PYROA v1] generated: {input_path} → {output_path}  "
+                  f"({info['file_bytes']} bytes, AI-IR {info['ir_bytes']}B vs raw {info['raw_bytes']}B, "
+                  f"savings {info['savings_pct']}%)")
+        return output_path
 
     if show_tokens:
         print("\n── Tokens ──────────────────────────────────")
@@ -479,21 +508,38 @@ def compile_file(input_path: str,
         pprint.pprint(parse_ast(source), width=80)
         print()
 
+    # Phase 25: single-parse cache per compile_file invocation (eliminates up to 4×
+    # redundant lex/parse/module-resolution work across audit, planner, codegen, pyroa).
+    _resolved_box = [None, None]  # [ast, read_sources]
+
+    def _get_resolved():
+        if _resolved_box[0] is None:
+            import cache as _cache
+            _rd: list = [('<entry>', source)]
+            if use_cache:
+                modules.PARSE_CACHE = _cache.ParseCache(enabled=True)
+                modules.READ_SOURCES = _rd
+            else:
+                modules.PARSE_CACHE = None
+                modules.READ_SOURCES = None
+            try:
+                _resolved_box[0] = load_ast(source, base_dir)
+            finally:
+                modules.PARSE_CACHE = None
+                modules.READ_SOURCES = None
+            _resolved_box[1] = _rd
+        return _resolved_box[0], _resolved_box[1]
+
     # ── security audit ──
     # --strict implies the audit: passing it alone used to run no audit at
     # all, so the gate silently passed everything.
     if audit or audit_only or strict:
-        audit_ast_obj = load_ast(source, base_dir)
+        audit_ast_obj, _ = _get_resolved()
         findings = audit_ast(audit_ast_obj)
         print(format_audit(findings, input_path))
-        # 11.15 — this compared against 'ALTO'. Finding.level has been
-        # 'HIGH' since the levels were renamed to English, so the CI gate
-        # never fired: --strict reported findings and exited 0.
         has_high = any(f.level == 'HIGH' for f in findings)
         if has_high:
             print("[Audit] HIGH level findings found.", file=sys.stderr)
-        # backend suggestion: if the chosen backend does not cover some
-        # resource used, points --backend auto (prevents silent error/omission).
         if backend != 'auto':
             miss_tags, miss_foreign = missing_capabilities(audit_ast_obj, backend)
             if miss_tags or miss_foreign:
@@ -507,21 +553,28 @@ def compile_file(input_path: str,
                       f"{' e '.join(partes)}.")
                 print(f"            Use --backend auto (escolheria '{chosen}') "
                       f"ou --backend {chosen}.")
-        # --strict: fail (exit code 2) if there are HIGH findings —
-        # useful as a CI gate, both with --audit and --audit-only.
         if strict and has_high:
             print("[Audit] --strict: aborting due to HIGH level findings.",
                   file=sys.stderr)
             sys.exit(2)
-        # --audit-only: report and close; --audit proceeds to compilation.
         if audit_only:
             return output_path
 
-    # ── automatic backend selection ──
+    # ── Phase 25: deterministic compilation planner & routing ──
     auto = (backend == 'auto')
-    if auto:
-        backend, reason = select_backend(load_ast(source, base_dir))
-        print(f"→ automatic backend: {backend}  ({reason})")
+    active_plan = None
+    if auto or show_plan or profile != 'balanced':
+        plan_ast, _ = _get_resolved()
+        active_plan = plan_compilation(
+            plan_ast, source=source, profile=profile,
+            sandbox=sandbox, emit_only=emit_only, optimize=optimize,
+            explicit_backend=None if auto else backend,
+        )
+        if auto:
+            backend = active_plan.chosen_backend
+            print(f"→ automatic backend: {backend}  ({active_plan.reason})")
+        if show_plan:
+            print(format_plan(active_plan, input_path))
 
     # The sandbox now covers every PRIMARY executable backend — pyro (VM flag),
     # go and node (guards in the generated code). It stays inapplicable to c,
@@ -551,19 +604,20 @@ def compile_file(input_path: str,
               "build.", file=sys.stderr)
 
     # ── code generation ──
+    _pre_ast, _pre_src = _get_resolved()
+    _sched = active_plan.pass_schedule if active_plan is not None else None
     try:
         code = compile_source(source, backend, safe, abi, base_dir=base_dir,
                               optimize=optimize, sandbox=sandbox, emit=emit,
                               assets=assets, use_cache=use_cache,
                               path=input_path, sign_key=sign_key,
-                              opt_report=opt_report)
+                              opt_report=opt_report, profile=profile,
+                              pass_schedule=_sched,
+                              preparsed_ast=_pre_ast,
+                              preparsed_sources=_pre_src)
     except (CodeGenError, CodeGenGoError, CodeGenAsmError,
             CodeGenPyroError, CodeGenNodeError,
-            # cpp and csharp were missing here, so a backend that REFUSED a
-            # construct escaped the safety net instead of falling back to go.
             CodeGenCppError, CodeGenCSharpError, CodeGenPythonError, CodeGenSTError) as e:
-        # safety net: if auto chose a backend that failed,
-        # recompiles in go (superset) instead of aborting.
         if auto and backend != 'go':
             print(f"⚠ backend {backend} did not support the program ({e});"
                   f"recompiling with go", file=sys.stderr)
@@ -571,7 +625,10 @@ def compile_file(input_path: str,
             code = compile_source(source, backend, safe, abi, base_dir=base_dir,
                                   optimize=optimize, sandbox=sandbox, emit=emit,
                                   assets=assets, use_cache=use_cache,
-                                  path=input_path, sign_key=sign_key)
+                                  path=input_path, sign_key=sign_key,
+                                  profile=profile, pass_schedule=_sched,
+                                  preparsed_ast=_pre_ast,
+                                  preparsed_sources=_pre_src)
         else:
             raise
 
@@ -625,6 +682,24 @@ def compile_file(input_path: str,
                 'prompt': 'LLM Execution Command (.llm)'}.get(backend, 'native C')
         tam = f"  ({len(code)} bytes)" if isinstance(code, (bytes, bytearray)) else ""
         print(f"✓ [{alvo} / {modo}] generated: {input_path} → {output_path}{tam}")
+
+    # ── Phase 24: Dual output (.pyro + companion .pyroa) for Cryo AI agent programs ──
+    if emit_pyroa or backend == 'pyro':
+        import pyroa as _pyroa
+        if emit_pyroa or _pyroa.has_cryo_ai_instructions(source, _pre_ast):
+            pyroa_path = os.path.splitext(output_path)[0] + '.pyroa'
+            pyro_b = bytes(code) if (backend == 'pyro' and isinstance(code, (bytes, bytearray))) else None
+            pyroa_blob = _pyroa.compile_cryo_to_pyroa(
+                source, input_path, ast=_pre_ast,
+                pyro_path=output_path if backend == 'pyro' else None,
+                pyro_bytes=pyro_b,
+            )
+            with open(pyroa_path, 'wb') as _pf:
+                _pf.write(pyroa_blob)
+            if verbose:
+                _pinfo = _pyroa.decode_pyroa_bytes(pyroa_blob)
+                print(f"✓ [PYROA v1 companion] generated: {pyroa_path}  "
+                      f"({_pinfo['file_bytes']} bytes, sha256={_pinfo['sha256'][:16]}...)")
 
     # ── 10.13 `--emit pyro`: the .html shell is only half the artifact ──
     # It fetches a binary, so that binary has to exist next to it or the page
@@ -809,12 +884,18 @@ def main() -> None:
     ap.add_argument('input', nargs='?', help='Input file (.cryo)')
     ap.add_argument('-o', '--output',  help='Output file (.go/.pyro/.s)')
     ap.add_argument('--backend',
-                    choices=('auto', 'go', 'c', 'asm', 'pyro', 'node', 'python', 'st', 'scl',
+                    choices=('auto', 'go', 'c', 'asm', 'pyro', 'pyroa', 'node', 'python', 'st', 'scl',
                              'wasm', 'csharp', 'cpp', 'frontend', 'llm', 'prompt'),
                     default='go',
-                    help='Backend: go (default), c, asm, pyro, node, wasm, '
+                    help='Backend: go (default), c, asm, pyro, pyroa (AI-native instruction binary), node, wasm, '
                          'frontend (assemble html/javascript/CSS blocks into a '
                          'page), or auto (choose the best for the program)')
+    ap.add_argument('--emit-pyroa', action='store_true',
+                    help='Always emit a companion .pyroa AI instruction binary alongside the compiled output')
+    ap.add_argument('--profile', choices=PROFILES, default='balanced',
+                    help='Deterministic compilation profile: balanced (default), speed, size, portable, strict')
+    ap.add_argument('--plan', action='store_true',
+                    help='Print the deterministic compilation decision plan (workload, routing, pass schedule)')
     ap.add_argument('--assets', metavar='DIR', default=None,
                     help='embed every file under DIR into the .pyro, readable '
                          'at runtime with asset("name") (roadmap 11.9)')
@@ -929,6 +1010,9 @@ def main() -> None:
                 sign_key    = load_sign_key(args.sign) if args.sign else None,
                 dis         = args.dis,
                 run         = args.run,
+                emit_pyroa  = args.emit_pyroa,
+                profile     = args.profile,
+                show_plan   = args.plan,
             )
         except (CodeGenAsmError, CodeGenGoError, CodeGenPyroError, CodeGenNodeError,
                 CodeGenWasmError, CodeGenCppError, CodeGenCSharpError, CodeGenPythonError,
@@ -1020,6 +1104,9 @@ def main() -> None:
             run         = args.run,
             opt_report  = args.opt_report,
             show_code   = args.show_code,
+            emit_pyroa  = args.emit_pyroa,
+            profile     = args.profile,
+            show_plan   = args.plan,
         )
     except LexerError     as e:
         # `path` is set when the error is in an imported module (L-15).

@@ -20,6 +20,7 @@
 # ============================================================
 import hashlib
 import hmac
+import re
 import struct
 from ast_nodes import *
 from typing import Dict, List, Optional, Set
@@ -187,6 +188,30 @@ NATIVES = {
     'atomic_store':     (94, 2),
     'atomic_add':       (95, 2),
     'atomic_cas':       (96, 3),
+    # ── Phase 21: game-engine math, shared typed buffers & native accelerated graphics ──
+    'sin':              (97, 1),
+    'cos':              (98, 1),
+    'tan':              (99, 1),
+    'atan2':            (100, 2),
+    'exp':              (101, 1),
+    'log':              (102, 1),
+    'monotonic_us':     (103, 0),
+    'fbuf_new':         (104, 1),
+    'fbuf_get':         (105, 2),
+    'fbuf_set':         (106, 3),
+    'fbuf_len':         (107, 1),
+    'fbuf_free':        (108, 1),
+    'surf_new':         (109, 2),
+    'surf_clear':       (110, 2),
+    'surf_set':         (111, 4),
+    'surf_get':         (112, 3),
+    'surf_rect':        (113, 6),
+    'surf_line':        (114, 6),
+    'surf_circle':      (115, 5),
+    'surf_tri':         (116, 3),
+    'surf_blit':        (117, 4),
+    'surf_save_bmp':    (118, 2),
+    'surf_free':        (119, 1),
 }
 
 _BRIDGED_FOREIGN_LANGS = {
@@ -266,6 +291,7 @@ class CodeGenPyro:
         self._cur: Optional[_Func] = None
         self._nlabels = 0
         self._loop_stack: List = []        # (break_label, continue_label)
+        self._try_depth = 0                # active OP_TRYPUSH nesting inside current fn
         self._structs: Dict[str, List[str]] = {}
         self._struct_field_types: Dict[str, List[Tuple[str, str]]] = {}
         self._json_validators: Dict[str, int] = {}
@@ -284,6 +310,7 @@ class CodeGenPyro:
         self._toplevel_vars: Set[int] = set()   # id() of the top-level VarDecl nodes
         # 11.12 — declared permissions, serialised into the artifact
         self._perms: Dict[str, list] = {}
+        self._foreign_libs: Dict[str, List[str]] = {}
         self._ntmp = 0
         self._cur_line = 0            # last marked line (avoids repeated markers)
         self._ret_types: Dict[str, Optional[str]] = {}
@@ -390,7 +417,13 @@ class CodeGenPyro:
                 # compiler has already refused any undeclared capability.
                 for k, vals in n.grants.items():
                     self._perms.setdefault(k, []).extend(vals)
-            elif isinstance(n, (Import, Library)):
+            elif isinstance(n, Library):
+                lg = (n.lang or '').strip().lower()
+                if lg in ('node', 'js', 'javascript'):
+                    self._foreign_libs.setdefault('node', []).append(n.name.strip())
+                elif lg in ('python', 'py'):
+                    self._foreign_libs.setdefault('python', []).append(n.name.strip())
+            elif isinstance(n, Import):
                 pass
             elif isinstance(n, ForeignBlock):
                 if n.lang.strip().lower() in _BRIDGED_FOREIGN_LANGS:
@@ -699,19 +732,65 @@ class CodeGenPyro:
             raise CodeGenPyroError(
                 f"foreign block '>{n.lang}(...)' is not supported in the pyro backend "
                 f"(use --backend {lang} or bridged languages: python, node, shell).")
-        # Build input JSON from optional <k = v> bindings
+        # Build preamble for declared foreign `library >node/python pkg<`
+        # and auto-marshal in-scope Cryo variables referenced directly when
+        # no explicit `<k = v>` bindings are provided.
+        preamble = []
+        lib_names = set()
+        if lang in ('node', 'js', 'javascript'):
+            for lib in self._foreign_libs.get('node', []):
+                ident = re.sub(r'[^A-Za-z0-9_$]', '_', lib.split('/')[-1])
+                lib_names.add(ident)
+                preamble.append(f'const {ident} = require("{lib}");')
+        elif lang in ('python', 'py'):
+            for lib in self._foreign_libs.get('python', []):
+                ident = lib.split('.')[0]
+                lib_names.add(ident)
+                preamble.append(f'import {lib}')
+
+        # Build input JSON from optional <k = v> bindings (or auto-captured vars)
         if n.params:
             pairs = [(Literal('string', k), Identifier(v)) for k, v in n.params]
             in_expr = CallExpr('json_encode', [MapLiteral(pairs)], line=getattr(n, 'line', 0))
         else:
-            in_expr = Literal('string', '{}')
+            auto_vars = []
+            if lang in ('node', 'js', 'javascript', 'python', 'py'):
+                stripped = re.sub(
+                    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`',
+                    ' ', n.code)
+                seen = set()
+                for vname in list(self._cur.locals.keys()) + list(self._globals.keys()):
+                    if vname in seen or vname.startswith('__') or vname in lib_names:
+                        continue
+                    seen.add(vname)
+                    if not re.search(rf'(?<![.\w$]){re.escape(vname)}(?![\w$])', stripped):
+                        continue
+                    if lang in ('node', 'js', 'javascript') and re.search(
+                            rf'\b(?:const|let|var|function)\s+{re.escape(vname)}\b', stripped):
+                        continue
+                    auto_vars.append(vname)
+            if auto_vars:
+                pairs = [(Literal('string', v), Identifier(v)) for v in auto_vars]
+                in_expr = CallExpr('json_encode', [MapLiteral(pairs)], line=getattr(n, 'line', 0))
+                if lang in ('node', 'js', 'javascript'):
+                    preamble.append('const __cryo_in = JSON.parse(process.env.CRYO_INPUT || "{}");')
+                    for v in auto_vars:
+                        preamble.append(f'const {v} = __cryo_in["{v}"];')
+                else:
+                    preamble.append('import json as _cj, os as _co')
+                    preamble.append('_cryo_in = _cj.loads(_co.environ.get("CRYO_INPUT", "{}"))')
+                    for v in auto_vars:
+                        preamble.append(f'{v} = _cryo_in["{v}"]')
+            else:
+                in_expr = Literal('string', '{}')
+        code_str = ('\n'.join(preamble) + '\n' + n.code) if preamble else n.code
         # Call polyglot_exec(lang, code, input_json), store into temp local,
         # print stdout (if any) and throw on non-zero exit.
         tmp = f"__pg_{len(self._cur.locals)}"
         slot = self._slot(tmp)
         self._expr(CallExpr('polyglot_exec', [
             Literal('string', lang),
-            Literal('string', n.code),
+            Literal('string', code_str),
             in_expr,
         ], line=getattr(n, 'line', 0)))
         self._emit(OP_STORE, slot)
@@ -889,6 +968,8 @@ class CodeGenPyro:
             self._expr(n.value)
         else:
             self._emit(OP_NULL)
+        for _ in range(self._try_depth):
+            self._emit(OP_TRYPOP)
         self._emit(OP_RET)
 
     def _if(self, n: If):
@@ -1052,8 +1133,10 @@ class CodeGenPyro:
         l_finally = self._label()
         slot = self._slot(n.catch_name) if n.catch_name else _NO_SLOT
         self._emit(OP_TRYPUSH, (l_catch, slot))
+        self._try_depth += 1
         for s in n.try_body:
             self._stmt(s)
+        self._try_depth -= 1
         self._emit(OP_TRYPOP)
         self._emit(OP_JMP, l_finally)
         self._place(l_catch)             # the thrown value has already been saved in the slot
@@ -1461,21 +1544,47 @@ class CodeGenPyro:
         return out, changed
 
     def _peephole_pass(self, code):
-        out, i, changed = [], 0, False
+        # Phase 25: map label.id -> next real instruction index (skipping labels/line markers)
+        # so jump-to-jump chains (JMP -> JMP, JMPF/JMPT -> JMP) collapse in O(n).
         n = len(code)
+        lbl_target = {}
+        for idx, (op, arg) in enumerate(code):
+            if op == -1:
+                j = idx + 1
+                while j < n and code[j][0] in (-1, -2):
+                    j += 1
+                if j < n and code[j][0] == OP_JMP:
+                    lbl_target[arg.id] = code[j][1]
+
+        def _chase(lbl):
+            seen = {lbl.id}
+            cur = lbl
+            for _ in range(8):
+                nxt = lbl_target.get(cur.id)
+                if nxt is None or nxt.id in seen:
+                    break
+                seen.add(nxt.id)
+                cur = nxt
+            return cur
+
+        out, i, changed = [], 0, False
         while i < n:
             op = code[i][0]
             # pure push followed by POP: eliminates both
             if (i + 1 < n and op in _PUSH_PURE and code[i + 1][0] == OP_POP):
                 i += 2; changed = True; continue
+            # Self-assignment no-op: LOAD slot ; STORE slot -> eliminated
+            if (i + 1 < n and op == OP_LOAD and code[i + 1][0] == OP_STORE
+                    and code[i][1] == code[i + 1][1]):
+                i += 2; changed = True; continue
             # NOT + JMPF -> JMPT, NOT + JMPT -> JMPF (truthiness-identical)
             if i + 1 < n and op == OP_NOT:
                 nxt = code[i + 1][0]
                 if nxt == OP_JMPF:
-                    out.append((OP_JMPT, code[i + 1][1]))
+                    out.append((OP_JMPT, _chase(code[i + 1][1])))
                     i += 2; changed = True; continue
                 if nxt == OP_JMPT:
-                    out.append((OP_JMPF, code[i + 1][1]))
+                    out.append((OP_JMPF, _chase(code[i + 1][1])))
                     i += 2; changed = True; continue
             # Constant boolean branch folding (e.g. `while (true)` -> bare loop)
             if i + 1 < n and op in (OP_TRUE, OP_FALSE):
@@ -1483,13 +1592,20 @@ class CodeGenPyro:
                 if (op == OP_TRUE and nxt == OP_JMPF) or (op == OP_FALSE and nxt == OP_JMPT):
                     i += 2; changed = True; continue
                 if (op == OP_FALSE and nxt == OP_JMPF) or (op == OP_TRUE and nxt == OP_JMPT):
-                    out.append((OP_JMP, code[i + 1][1]))
+                    out.append((OP_JMP, _chase(code[i + 1][1])))
                     i += 2; changed = True; continue
             # Redundant double-negation of boolean before conditional jump
             if (i + 2 < n and op == OP_NOT and code[i + 1][0] == OP_NOT
                     and code[i + 2][0] in (OP_JMPF, OP_JMPT)):
-                out.append(code[i + 2])
+                out.append((code[i + 2][0], _chase(code[i + 2][1])))
                 i += 3; changed = True; continue
+            # Jump-to-jump threading on JMP / JMPF / JMPT
+            if op in (OP_JMP, OP_JMPF, OP_JMPT):
+                orig = code[i][1]
+                chased = _chase(orig)
+                if chased is not orig:
+                    code[i] = (op, chased)
+                    changed = True
             # JMP to the label immediately ahead (only labels between them)
             if op == OP_JMP:
                 tgt = code[i][1]
