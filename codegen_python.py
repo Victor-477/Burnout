@@ -1927,7 +1927,9 @@ class CodeGenPython:
         if name == 'gcd': return f"_cryo_gcd({A(0)}, {A(1)})"
         if name == 'hypot': return f"_math.hypot(float({A(0)}), float({A(1)}))"
         if name == 'has': return f"({A(1)} in {A(0)})"
-        if name == 'keys': return f"list({A(0)}.keys())"
+        # Sorted by text, as every other engine answers; insertion order is
+        # Python's own habit and made the same program print differently.
+        if name == 'keys': return f"sorted({A(0)}.keys(), key=_cryo_str)"
         if name == 'remove': return f"{A(0)}.pop({A(1)}, None)"
         if name == 'sort': return f"_cryo_sort({A(0)})"
         if name == 'reverse': return f"list(reversed({A(0)}))"

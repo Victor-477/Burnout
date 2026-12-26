@@ -2,6 +2,8 @@
 
 Este documento investiga como incorporar bibliotecas à linguagem Cryo. Ele parte de uma experiência concreta: a escrita da [Cryo-Math](https://github.com/Victor-477/Cryo-Math), uma biblioteca matemática em Cryo puro (cerca de 60 funções: trigonometria, logaritmos, combinatória, estatística), e de uma [calculadora](https://github.com/Victor-477/Cryo_Calculator) que a usa.
 
+> **Situação em dezembro de 2026:** a proposta A está implementada. `import "@std/x.cryo"` resolve para `cryo/lib/` sem `cryo.toml`, e a biblioteca ganhou dez módulos: `testing`, `text`, `csv`, `path`, `validate`, `config`, `table`, `cli`, `log` e `collections`. A referência está em [Standard library](https://victor-477.github.io/Cryo-Pyro-Documentation/#/stdlib). O que segue é a análise original.
+
 ## Resumo
 
 - **Já é possível** criar bibliotecas em Cryo. Um módulo `.cryo` com `pub` é resolvido pelo front-end **antes** da geração de código, então a mesma biblioteca roda em todos os backends sem mudar nada no Burnout. A Cryo-Math passa os mesmos testes em `pyro`, `node` e `go`.
@@ -73,7 +75,9 @@ São 9 arquivos, e uma divergência de id entre a tabela do gerador e a VM **nã
 
 `library >go net/http<` dá acesso direto ao ecossistema Go, Node ou C. É poderoso para aplicações (o exemplo da API usa isso), mas uma biblioteca construída assim só funciona no backend daquela linguagem. Serve para **adaptadores**, não para a biblioteca de uso geral.
 
-## Proposta A: biblioteca padrão `@std`
+## Proposta A: biblioteca padrão `@std` (implementada)
+
+> Diferenças em relação ao texto abaixo: o diretório é `cryo/lib/`, que já existia, e não `cryo/std/`; o `cryo.lock` **ainda não** registra o hash da `std` (regra 4); a Cryo-Math continua como repositório separado; e as duas cópias de `store.cryo` ainda não foram unificadas. Os testes estão em `burnout/tests/test_stdlib.py`.
 
 ```cryo
 import "@std/math.cryo" as math;     // sem cryo.toml, em qualquer projeto

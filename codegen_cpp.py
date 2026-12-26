@@ -933,9 +933,12 @@ class CodeGenCpp:
             # A Cryo string iterates by CHARACTER as a one-character string;
             # C++ would hand back a char, which prints as a number through
             # ostream in some contexts and is a different type everywhere.
-            self._emit(f"for (char {tmp} : {self._expr(n.iterable)}) {{")
+            # And by character, not by byte: "ação" has four, as everywhere else.
+            self._emit("{")
             self._indent += 1
-            self._emit(f"std::string {cppid(n.var_name)} = std::string(1, {tmp});")
+            self._emit(f"auto {tmp} = cryo::split({self._expr(n.iterable)}, std::string());")
+            self._emit(f"for (const std::string& {cppid(n.var_name)} : *{tmp}) {{")
+            self._indent += 1
         else:
             # By const reference: the container is shared, and copying every
             # element would be both slower and a different object.
@@ -956,9 +959,8 @@ class CodeGenCpp:
         self._loop_depth -= 1
         self._indent -= 1
         self._emit("}")
-        if it != 'string':
-            self._indent -= 1
-            self._emit("}")
+        self._indent -= 1
+        self._emit("}")
         self.te.pop()
 
     def _break(self, n: Break):

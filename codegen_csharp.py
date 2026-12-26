@@ -967,7 +967,14 @@ class CodeGenCSharp:
                     f"{{ {parts} }}")
 
         if isinstance(node, StructInit):
-            fields = ', '.join(f"{csid(k)} = {self._expr(v)}"
+            # A literal takes its field's declared type: `names: []` is a
+            # List<string>, and through plain _expr it was a List<object>.
+            def _field(k, v):
+                ft = self.te.struct_field(node.struct_name, k)
+                if isinstance(v, (ArrayLiteral, MapLiteral)) and ft != 'unknown':
+                    return self._expr_typed(v, ft)
+                return self._expr(v)
+            fields = ', '.join(f"{csid(k)} = {_field(k, v)}"
                                for k, v in node.fields)
             return f"new {node.struct_name} {{ {fields} }}"
 
@@ -1046,6 +1053,10 @@ class CodeGenCSharp:
         if op in ('==', '!=') and lt == 'string' and rt == 'string':
             eq = "string.Equals(" + l + ", " + r + ", StringComparison.Ordinal)"
             return eq if op == '==' else f"(!{eq})"
+        # C# has no `<` on strings; ordinal, so the host's culture cannot
+        # reorder what every other engine compares by content.
+        if op in ('<', '>', '<=', '>=') and (lt == 'string' or rt == 'string'):
+            return f"(string.CompareOrdinal({l}, {r}) {op} 0)"
 
         return f"({l} {op} {r})"
 

@@ -4004,5 +4004,7 @@ class CodeGenGo(LabelledLevels):
     @staticmethod
     def _go_string(s: str) -> str:
         esc = (s.replace('\\', '\\\\').replace('"', '\\"')
-                .replace('\n', '\\n').replace('\t', '\\t').replace('\r', '\\r'))
+                .replace('\n', '\\n').replace('\t', '\\t').replace('\r', '\\r')
+                # Go rejects a BOM anywhere but the first byte of the file
+                .replace('\ufeff', '\\ufeff'))
         return f'"{esc}"'

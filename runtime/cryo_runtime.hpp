@@ -245,7 +245,9 @@ inline int64_t imod(int64_t a, int64_t b) {
 
 // ── indexing, with the VM's bounds messages (12.13) ──
 
-template <class T> T& at(const Arr<T>& a, int64_t i) {
+// `reference`, not `T&`: std::vector<bool> is bit-packed and hands out a proxy,
+// so a bool[] could not be indexed at all. For every other T they are the same.
+template <class T> typename std::vector<T>::reference at(const Arr<T>& a, int64_t i) {
     if (!a || i < 0 || static_cast<size_t>(i) >= a->size()) {
         std::ostringstream o;
         o << "[Cryo Security] IndexError: index " << i << " out of bounds (len="
