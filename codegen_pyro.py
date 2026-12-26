@@ -298,7 +298,7 @@ class CodeGenPyro:
         self._cur: Optional[_Func] = None
         self._nlabels = 0
         self._loop_stack: List = []        # (break_label, continue_label)
-        self._try_depth = 0                # active OP_TRYPUSH nesting inside current fn
+        self._tries = []                # active OP_TRYPUSH nesting inside current fn
         self._structs: Dict[str, List[str]] = {}
         self._struct_field_types: Dict[str, List[Tuple[str, str]]] = {}
         self._json_validators: Dict[str, int] = {}
@@ -534,6 +534,9 @@ class CodeGenPyro:
         pending_slot = len(self._pending_lambdas)
         self._pending_lambdas.append(None)
 
+        # Each validator RETURNS the value: where the type says `number` and the
+        # text said `3`, it hands back 3.0. It used to only look, so the field
+        # stayed an int and `v / 2` was 1 here and 1.5 on go and node.
         lines = [f"fn {fname}(any _v) -> any ={{"]
         if t.endswith('?'):
             lines.append("    if (_v == null) { return null; }")
@@ -541,6 +544,7 @@ class CodeGenPyro:
             lines.append(f'    if (typeof(_v) != "int") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
         elif base == 'number':
             lines.append(f'    string _tk = typeof(_v); if (_tk != "int" && _tk != "number") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+            lines.append('    return to_number(_v);')
         elif base == 'string':
             lines.append(f'    if (typeof(_v) != "string") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
         elif base == 'bool':
@@ -554,11 +558,21 @@ class CodeGenPyro:
                 lines.append("    int _i = 0;")
                 lines.append("    int _n = len(_v);")
                 lines.append("    while (_i < _n) {")
-                lines.append(f"        {elem_fn}(_v[_i]);")
+                lines.append(f"        _v[_i] = {elem_fn}(_v[_i]);")
                 lines.append("        _i = _i + 1;")
                 lines.append("    }")
         elif base.startswith('map<') and base.endswith('>'):
             lines.append(f'    if (typeof(_v) != "map") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
+            # `as map<string,string>` is how a mixed object is read (a request
+            # body), so a scalar of another type stays what it is. Only a
+            # number written without a fraction is made one.
+            vt = base[4:-1].split(',', 1)[-1].strip()
+            vb = vt.rstrip('?')
+            val_idx = None if vb in ('int', 'number', 'string', 'bool') else self._json_validator(vt)
+            if vb == 'number':
+                lines.append('    for (string _k in keys(_v)) { if (typeof(_v[_k]) == "int") { _v[_k] = to_number(_v[_k]); } }')
+            if val_idx is not None:
+                lines.append(f'    for (string _k in keys(_v)) {{ _v[_k] = __jval_{val_idx}(_v[_k]); }}')
         elif base in self._struct_field_types:
             lines.append(f'    if (typeof(_v) != "map") {{ throw("[Cryo JSON] invalid value for type \'{t}\'"); }}')
             for fld_name, fld_type in self._struct_field_types[base]:
@@ -579,6 +593,7 @@ class CodeGenPyro:
                     lines.append(f'            if (typeof(_fv_{fld_name}) != "int") {{ throw("[Cryo JSON] invalid field \'{fld_name}\' for type \'{base}\': expected {fld_type}"); }}')
                 elif fbase == 'number':
                     lines.append(f'            string _ft_{fld_name} = typeof(_fv_{fld_name}); if (_ft_{fld_name} != "int" && _ft_{fld_name} != "number") {{ throw("[Cryo JSON] invalid field \'{fld_name}\' for type \'{base}\': expected {fld_type}"); }}')
+                    lines.append(f'            _v["{fld_name}"] = to_number(_fv_{fld_name});')
                 elif fbase == 'string':
                     lines.append(f'            if (typeof(_fv_{fld_name}) != "string") {{ throw("[Cryo JSON] invalid field \'{fld_name}\' for type \'{base}\': expected {fld_type}"); }}')
                 elif fbase == 'bool':
@@ -586,7 +601,7 @@ class CodeGenPyro:
                 elif fbase.endswith('[]') or fbase.startswith('map<') or fbase in self._struct_field_types:
                     sub_idx = self._json_validator(fbase)
                     if sub_idx is not None:
-                        lines.append(f'            __jval_{sub_idx}(_fv_{fld_name});')
+                        lines.append(f'            _v["{fld_name}"] = __jval_{sub_idx}(_fv_{fld_name});')
                 if is_opt:
                     lines.append('        }')
                 lines.append('    }')
@@ -878,7 +893,7 @@ class CodeGenPyro:
             self._emit(OP_NULL)
             self._emit(OP_NE)
             self._emit(OP_JMPT, l_ok)
-            self._emit(OP_NULL); self._emit(OP_RET)
+            self._emit(OP_NULL); self._leave_and_ret()
             self._place(l_ok)
             self._emit(OP_LOAD, tmp)
             return
@@ -888,7 +903,7 @@ class CodeGenPyro:
         self._emit(OP_CONST, self._const(TAG_STR, "Ok"))
         self._emit(OP_EQ)
         self._emit(OP_JMPT, l_ok)                 # tag == "Ok" -> unpacks
-        self._emit(OP_LOAD, tmp); self._emit(OP_RET)   # else: propagates the Err
+        self._emit(OP_LOAD, tmp); self._leave_and_ret()   # else: propagates the Err
         self._place(l_ok)
         self._emit(OP_LOAD, tmp)
         self._emit(OP_CONST, self._const(TAG_STR, "val0"))
@@ -947,7 +962,7 @@ class CodeGenPyro:
         # x = __it[__i]
         self._emit(OP_LOAD, it); self._emit(OP_LOAD, ix); self._emit(OP_INDEX)
         self._emit(OP_STORE, xs)
-        self._loop_stack.append((l_end, l_cont))
+        self._loop_stack.append((l_end, l_cont, len(self._tries)))
         for s in n.body: self._stmt(s)
         self._loop_stack.pop()
         self._place(l_cont)
@@ -975,8 +990,18 @@ class CodeGenPyro:
             self._expr(n.value)
         else:
             self._emit(OP_NULL)
-        for _ in range(self._try_depth):
-            self._emit(OP_TRYPOP)
+        self._leave_and_ret()
+
+    def _leave_and_ret(self):
+        """RET with the value on top of the stack, out of any open `try`."""
+        if any(final for _h, final in self._tries):
+            self._ntmp += 1
+            tmp = self._slot(f"__ret{self._ntmp}")
+            self._emit(OP_STORE, tmp)
+            self._leave_tries(0)
+            self._emit(OP_LOAD, tmp)
+        else:
+            self._leave_tries(0)
         self._emit(OP_RET)
 
     def _if(self, n: If):
@@ -997,7 +1022,7 @@ class CodeGenPyro:
         self._place(l_cond)
         self._expr(n.condition)
         self._emit(OP_JMPF, l_end)
-        self._loop_stack.append((l_end, l_cond))
+        self._loop_stack.append((l_end, l_cond, len(self._tries)))
         for s in n.body: self._stmt(s)
         self._loop_stack.pop()
         self._emit(OP_JMP, l_cond)
@@ -1008,7 +1033,7 @@ class CodeGenPyro:
         l_cond = self._label()
         l_end = self._label()
         self._place(l_top)
-        self._loop_stack.append((l_end, l_cond))
+        self._loop_stack.append((l_end, l_cond, len(self._tries)))
         for s in n.body: self._stmt(s)
         self._loop_stack.pop()
         self._place(l_cond)
@@ -1025,7 +1050,7 @@ class CodeGenPyro:
         if n.condition:
             self._expr(n.condition)
             self._emit(OP_JMPF, l_end)
-        self._loop_stack.append((l_end, l_cont))
+        self._loop_stack.append((l_end, l_cont, len(self._tries)))
         for s in n.body: self._stmt(s)
         self._loop_stack.pop()
         self._place(l_cont)
@@ -1035,11 +1060,7 @@ class CodeGenPyro:
 
     def _switch(self, n: Switch):
         l_end = self._label()
-        # `break` leaves the switch; `continue` belongs to the enclosing loop.
-        # Both used to go to l_end, so a continue inside a case ran the rest of
-        # the loop body — silently, and only on this backend.
-        outer = self._loop_stack[-1][1] if self._loop_stack else None
-        self._loop_stack.append((l_end, outer))
+        self._loop_stack.append((l_end, None, len(self._tries)))
         subj_slot = self._slot(f"__sw{self._nlabels}")
         self._expr(n.subject)
         self._emit(OP_STORE, subj_slot)
@@ -1079,7 +1100,8 @@ class CodeGenPyro:
             self._emit(OP_LOAD, subj_slot)
             self._emit(OP_CONST, self._const(TAG_STR, "tag"))
             self._emit(OP_INDEX)
-            short_name = case.pattern_name.split('_')[-1]
+            short_name = variant_tag(case.pattern_name,
+                                     self._member_to_enum.get(case.pattern_name))
             self._emit(OP_CONST, self._const(TAG_STR, short_name))
             self._emit(OP_EQ)
             self._emit(OP_JMPF, next_case_label)
@@ -1097,12 +1119,37 @@ class CodeGenPyro:
     def _break(self):
         if not self._loop_stack:
             raise CodeGenPyroError("'break' out of loop/switch")
-        self._emit(OP_JMP, self._loop_stack[-1][0])
+        l_end, _cont, tries = self._loop_stack[-1]
+        self._leave_tries(tries)
+        self._emit(OP_JMP, l_end)
 
     def _continue(self):
-        if not self._loop_stack or self._loop_stack[-1][1] is None:
-            raise CodeGenPyroError("'continue' out of loop")
-        self._emit(OP_JMP, self._loop_stack[-1][1])
+        # A `switch` is a level for `break` and not for `continue`, which goes
+        # to the loop around it. It used to stop at the switch, so the rest of
+        # the loop body ran for an element the program had asked to skip.
+        for _end, l_cont, tries in reversed(self._loop_stack):
+            if l_cont is not None:
+                self._leave_tries(tries)
+                self._emit(OP_JMP, l_cont)
+                return
+        raise CodeGenPyroError("'continue' out of loop")
+
+    def _leave_tries(self, down_to: int):
+        """Emit what leaving the open `try` blocks takes, innermost first, for a
+        jump that ends up outside all but the first `down_to` of them: drop each
+        handler still installed, and run each `finally`.
+
+        Without it the handler stayed behind after a `break`, and the next
+        `throw` of the program landed in a `catch` it had already left."""
+        saved = self._tries
+        for i in range(len(saved) - 1, down_to - 1, -1):
+            handlers, final = saved[i]
+            for _ in range(handlers):
+                self._emit(OP_TRYPOP)
+            self._tries = saved[:i]          # the `finally` runs outside its try
+            for s in final or []:
+                self._stmt(s)
+        self._tries = saved
 
     def _assert(self, n: Assert):
         # 12.8 — the message is an EXPRESSION, not a string literal.
@@ -1140,14 +1187,26 @@ class CodeGenPyro:
 
     def _try(self, n: TryCatch):
         # TRYPUSH -> catch; <try>; TRYPOP; JMP finally; catch:; <catch>; finally:
+        #
+        # With a `finally` the whole thing sits inside a second handler, which
+        # runs the block and throws again: that is the path of a `throw` from
+        # the catch. A jump out (return, break, continue) runs it on its way,
+        # in _leave_tries.
+        final = n.finally_body or None
+        if final:
+            self._ntmp += 1
+            exc = self._slot(f"__exc{self._ntmp}")
+            l_rethrow = self._label()
+            self._emit(OP_TRYPUSH, (l_rethrow, exc))
+            self._tries.append((1, final))
         l_catch = self._label()
         l_finally = self._label()
         slot = self._slot(n.catch_name) if n.catch_name else _NO_SLOT
         self._emit(OP_TRYPUSH, (l_catch, slot))
-        self._try_depth += 1
+        self._tries.append((1, None))
         for s in n.try_body:
             self._stmt(s)
-        self._try_depth -= 1
+        self._tries.pop()
         self._emit(OP_TRYPOP)
         self._emit(OP_JMP, l_finally)
         self._place(l_catch)             # the thrown value has already been saved in the slot
@@ -1155,9 +1214,19 @@ class CodeGenPyro:
             for s in n.catch_body:
                 self._stmt(s)
         self._place(l_finally)
-        if n.finally_body:
-            for s in n.finally_body:
+        if final:
+            self._tries.pop()
+            self._emit(OP_TRYPOP)
+            for s in final:
                 self._stmt(s)
+            l_done = self._label()
+            self._emit(OP_JMP, l_done)
+            self._place(l_rethrow)
+            for s in final:
+                self._stmt(s)
+            self._emit(OP_LOAD, exc)
+            self._emit(OP_THROW)
+            self._place(l_done)
 
     # ── expressions ──────────────────────────────────────────
 

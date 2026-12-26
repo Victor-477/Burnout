@@ -222,14 +222,16 @@ def cmd_run(a):
         if not a.vm:
             print("[pyro] no C toolchain — running on the Pyro VM", file=sys.stderr)
         return cmd_vm(a)
-    exe = os.path.join(tempfile.gettempdir(),
-                       "pyro_run_" + os.path.splitext(os.path.basename(a.input))[0] + EXE)
-    build_native(a.input, exe, safe=not a.unsafe, sandbox=a.sandbox)
+    # A directory of its own. The name used to be the program's, straight in the
+    # temp directory: two `main.cryo` running at once shared one executable, and
+    # one of them ran the other's program or found nothing there.
+    work = tempfile.mkdtemp(prefix="pyro_run_")
+    exe = os.path.join(work, os.path.splitext(os.path.basename(a.input))[0] + EXE)
     try:
+        build_native(a.input, exe, safe=not a.unsafe, sandbox=a.sandbox)
         sys.exit(subprocess.run([exe] + a.args).returncode)
     finally:
-        try: os.remove(exe)
-        except OSError: pass
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def cmd_test(a):

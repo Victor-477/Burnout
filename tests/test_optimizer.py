@@ -95,6 +95,11 @@ def run_go(src, work, opt=True):
     return (r.stdout + r.stderr).replace('\r\n', '\n').strip()
 
 
+# A program without a function or a loop gets a single round (planner.py,
+# 'trivial'); these two need the fixed point.
+TRES = 'fn tres(int n) -> int ={ return n + 3; }\nprint(tres(len(args())));\n'
+
+
 # (label, source, expected output, what must vanish from the generated Go).
 # The markers are chosen so they cannot appear as a substring of the answer —
 # "60" would match inside "600".
@@ -107,7 +112,7 @@ CASES = [
      'cryoMulOvf'),
 
     ('copy propagation',
-     'int a = 5;\nint b = a;\nprint(b);\n', '5', 'var b '),
+     TRES + 'int a = 5;\nint b = a;\nprint(b);\n', '3\n5', 'var b '),
 
     ('dead local elimination',
      'int used = 1;\nint unused = 99;\nprint(used);\n', '1', 'unused'),
@@ -126,7 +131,7 @@ CASES = [
      'print(3 < 4);\n', 'true', '(3 < 4)'),
 
     ('a chain settles to one constant',
-     'int a = 2;\nint b = a + 3;\nint c = b * 10;\nprint(c);\n', '50',
+     TRES + 'int a = 2;\nint b = a + 3;\nint c = b * 10;\nprint(c);\n', '3\n50',
      'cryoMulOvf'),
 ]
 
@@ -146,6 +151,9 @@ FN_LOCAL_SHADOW = (
 # Programs whose meaning must survive exactly. No claim about size — these are
 # here because getting any of them wrong fails silently.
 SEMANTIC = [
+    ('a local written and never read keeps its declaration',
+     'fn f() -> int ={ int w = 0; print(1); w = 7; print(2); return 1; }\n'
+     'print(f());\n'),
     ('division by zero still traps, it is not folded away',
      'int z = 0;\nprint(10 / z);\n'),
     ('a literal division by zero is left to the runtime',

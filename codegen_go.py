@@ -8,6 +8,7 @@
 #  (The assembly backend remains available for future use.)
 # ============================================================
 from ast_nodes import *
+from control import LEVELS, LabelledLevels
 from foreign import collect_imports, resolve_library_lang
 import json
 import math
@@ -347,7 +348,7 @@ class TypeEnv:
 
 # ── CodeGen Go ──────────────────────────────────────────────
 
-class CodeGenGo:
+class CodeGenGo(LabelledLevels):
     def __init__(self, safe: bool = True, sandbox: bool = False):
         self.te = TypeEnv()
         self._safe = safe
@@ -363,7 +364,7 @@ class CodeGenGo:
         self._cur:  List[str] = self._main
         self._indent = 1
         self._safe_stack: List[bool] = []
-        self._loop_depth = 0
+        self._try_ctx: Optional[dict] = None    # the `try` closure being filled
         self._ntmp = 0                 # fresh temporaries (e.g.: '?' propagation)
         self._cur_fn_ret = 'void'
         self._cur_fn_name = ''        # named in foreign-block diagnostics
@@ -713,7 +714,11 @@ class CodeGenGo:
                 '\t\treturn',
                 '\t}',
                 '\tif strings.HasPrefix(base, "map<") && strings.HasSuffix(base, ">") {',
-                '\t\tif _, ok := val.(map[string]any); !ok { fail() }; return',
+                '\t\tm, ok := val.(map[string]any); if !ok { fail() }',
+                '\t\tvt := strings.TrimSpace(base[strings.Index(base, ",")+1 : len(base)-1])',
+                '\t\tswitch strings.TrimSuffix(vt, "?") { case "int", "number", "string", "bool": return }',
+                '\t\tfor _, x := range m { cryoJSONCheck(x, vt, vt, structs, "", "") }',
+                '\t\treturn',
                 '\t}',
                 '\tif flds, ok := structs[base]; ok {',
                 '\t\tm, ok := val.(map[string]any); if !ok { fail() }',
@@ -727,6 +732,20 @@ class CodeGenGo:
                 '\t\t}',
                 '\t\treturn',
                 '\t}',
+                "}",
+                "// A request body read `as map<string,string>` may hold numbers and lists.",
+                "// Unmarshal left those \"\", and the value was gone without a word; they",
+                "// keep their text, which is what the dynamic backends print for them.",
+                "func cryoJSONStrMap(src string) map[string]string {",
+                "\tvar raw map[string]json.RawMessage",
+                "\t_ = json.Unmarshal([]byte(src), &raw)",
+                "\tout := make(map[string]string, len(raw))",
+                "\tfor k, v := range raw {",
+                "\t\tvar s string",
+                "\t\tif json.Unmarshal(v, &s) != nil { s = string(v) }",
+                "\t\tout[k] = s",
+                "\t}",
+                "\treturn out",
                 "}",
                 "func cryoJSONValidateStr(src string, targetType string, structs map[string][]cryoFieldSpec) {",
                 "\tdec := json.NewDecoder(strings.NewReader(src))",
@@ -2279,7 +2298,8 @@ class CodeGenGo:
                 
                 # short canonical constructor: Ok(...) / Err(...).
                 # (the prefixed 'Result_Ok' would collide with the homonymous struct-type.)
-                self._enum_defs.append(f"func {gid(m.name)}({params}) {gid(n.name)} {{")
+                ctor = self._enum_ctor_name(f"{n.name}_{m.name}")
+                self._enum_defs.append(f"func {ctor}({params}) {gid(n.name)} {{")
                 self._enum_defs.append(f"\treturn {struct_name}{{{args_struct}}}")
                 self._enum_defs.append("}")
 
@@ -2384,6 +2404,12 @@ class CodeGenGo:
     # ── statements ──────────────────────────────────────────
 
     def _gen(self, node: Node):
+        if isinstance(node, LEVELS):
+            self._level(node, self._gen_one)
+        else:
+            self._gen_one(node)
+
+    def _gen_one(self, node: Node):
         if   isinstance(node, VarDecl):            self._var(node)
         elif isinstance(node, ConstDecl):          self._local_const(node)
         elif isinstance(node, Assignment):         self._assign(node)
@@ -2399,8 +2425,8 @@ class CodeGenGo:
         elif isinstance(node, ForEach):            self._foreach(node)
         elif isinstance(node, Switch):             self._switch(node)
         elif isinstance(node, MatchStatement):     self._match(node)
-        elif isinstance(node, Break):              self._emit("break")
-        elif isinstance(node, Continue):           self._emit("continue")
+        elif isinstance(node, Break):              self._emit(self._break_text() or self._leave(2))
+        elif isinstance(node, Continue):           self._emit("continue" if self._in_loop() else self._leave(3))
         elif isinstance(node, Assert):             self._assert(node)
         elif isinstance(node, SafetyBlock):        self._safety(node)
         elif isinstance(node, Block):              self._emit("{"); self._indent += 1; [self._gen(s) for s in node.body]; self._indent -= 1; self._emit("}")
@@ -2425,12 +2451,12 @@ class CodeGenGo:
         tmp = f"__try{self._ntmp}"
         self._emit(f"{tmp} := {self._expr(inner)}")
         if is_optional(t):
-            self._emit(f"if {tmp} == nil {{ return nil }}")
+            self._emit(f"if {tmp} == nil {{ {self._ret('nil')} }}")
             if t[:-1] in _STRUCT_NAMES:
                 return tmp
             return f"(*{tmp})"
         ok = f"{gid(t)}_Ok"
-        self._emit(f"if _, __ok := interface{{}}({tmp}).({ok}); !__ok {{ return {tmp} }}")
+        self._emit(f"if _, __ok := interface{{}}({tmp}).({ok}); !__ok {{ {self._ret(tmp)} }}")
         return f"{tmp}.({ok}).Val0"
 
     def _var(self, n: VarDecl, module: bool = False):
@@ -2588,22 +2614,22 @@ class CodeGenGo:
     def _return(self, n: Return):
         if isinstance(n.value, TryExpr):
             okv = self._go_try(n.value.operand)
-            self._emit(f"return {okv}")
+            self._emit(self._ret(okv))
             return
         if n.value is None:
-            self._emit("return")
+            self._emit(self._ret(None))
         elif is_optional(self._cur_fn_ret):
-            self._emit(f"return {self._to_optional(n.value, self._cur_fn_ret)}")
+            self._emit(self._ret(self._to_optional(n.value, self._cur_fn_ret)))
         elif isinstance(n.value, ArrayLiteral):
             # `return [1, 2, 3]` in a `-> int[]` function: the literal must be
             # []int64{…}, not []any{…}, or Go rejects the return statement.
-            self._emit(f"return {self._array_literal(n.value, self._cur_fn_ret)}")
+            self._emit(self._ret(self._array_literal(n.value, self._cur_fn_ret)))
         elif isinstance(n.value, MapLiteral):
             # Phase 26: `return { "k": v }` in a `-> map<K, V>` function must use
             # the declared return map type, not map[any]any{…}.
-            self._emit(f"return {self._map_literal(n.value, self._cur_fn_ret)}")
+            self._emit(self._ret(self._map_literal(n.value, self._cur_fn_ret)))
         else:
-            self._emit(f"return {self._expr(n.value)}")
+            self._emit(self._ret(self._expr(n.value)))
 
     def _if(self, n: If):
         self._emit(f"if {self._expr(n.condition)} {{")
@@ -2646,18 +2672,15 @@ class CodeGenGo:
         else:
             self._emit(f"for {self._expr(n.condition)} {{")
         self._indent += 1
-        self._loop_depth += 1
         self.te.push()
         for s in n.body: self._gen(s)
         self.te.pop()
-        self._loop_depth -= 1
         self._indent -= 1
         self._emit("}")
 
     def _do_while(self, n: DoWhile):
         self._emit("for {")
         self._indent += 1
-        self._loop_depth += 1
         self.te.push()
         for s in n.body: self._gen(s)
         self.te.pop()
@@ -2666,7 +2689,6 @@ class CodeGenGo:
         self._emit("break")
         self._indent -= 1
         self._emit("}")
-        self._loop_depth -= 1
         self._indent -= 1
         self._emit("}")
 
@@ -2678,9 +2700,7 @@ class CodeGenGo:
         # declares the init variable in scope before emitting
         self._emit(f"for {init}; {cond}; {upd} {{")
         self._indent += 1
-        self._loop_depth += 1
         for s in n.body: self._gen(s)
-        self._loop_depth -= 1
         self._indent -= 1
         self.te.pop()
         self._emit("}")
@@ -2694,21 +2714,19 @@ class CodeGenGo:
             v = gid(n.var_name)
             self._emit(f"for _, _r_{v} := range {self._expr(n.iterable)} {{")
             self._indent += 1
-            self._loop_depth += 1
             self._emit(f"{v} := string(_r_{v})")
             self._emit(f"_ = {v}")
             for s in n.body: self._gen(s)
-            self._loop_depth -= 1
             self._indent -= 1
             self.te.pop()
             self._emit("}")
             return
-        self._emit(f"for _, {gid(n.var_name)} := range {self._expr(n.iterable)} {{")
+        it = (self._array_literal(n.iterable, f"{n.var_type}[]")
+              if isinstance(n.iterable, ArrayLiteral) else self._expr(n.iterable))
+        self._emit(f"for _, {gid(n.var_name)} := range {it} {{")
         self._indent += 1
-        self._loop_depth += 1
         self._emit(f"_ = {gid(n.var_name)}")
         for s in n.body: self._gen(s)
-        self._loop_depth -= 1
         self._indent -= 1
         self.te.pop()
         self._emit("}")
@@ -2769,7 +2787,7 @@ class CodeGenGo:
                 self._indent -= 1
                 continue
             enum_name = self._member_to_enum.get(case.pattern_name, "Result")
-            short_name = case.pattern_name.split('_')[-1]
+            short_name = variant_tag(case.pattern_name, enum_name)
             struct_name = f"{gid(enum_name)}_{gid(short_name)}"
             self._emit(f"case {struct_name}:")
             self._indent += 1
@@ -2809,39 +2827,91 @@ class CodeGenGo:
         self._indent -= 1
         self._emit("}")
 
+    def _ret(self, value: Optional[str]) -> str:
+        """`return value` from the Cryo function being compiled."""
+        if self._try_ctx is None:
+            return "return" if value is None else f"return {value}"
+        return self._leave(1, value)
+
+    def _leave(self, how: int, value: Optional[str] = None) -> str:
+        """A jump out of a `try` body: note which one and return from the
+        closure. 1 is return, 2 break, 3 continue."""
+        ctx = self._try_ctx
+        if ctx is None:
+            return {2: "break", 3: "continue"}[how]
+        ctx['uses'].add(how)
+        store = ''
+        if value is not None:
+            ctx['value'] = True
+            store = f"{ctx['ret']} = {value}; "
+        return f"{store}{ctx['code']} = {how}; return"
+
     def _try(self, n: TryCatch):
         # Go has no exceptions: uses closure + defer/recover.
-        self._emit("func() {")
+        #
+        # The body is therefore in ANOTHER Go function, where `return x`
+        # returns from the closure (a compile error, since it has no result)
+        # and `break` has no loop to leave. Such a jump stores what it was in
+        # the closure's result, and the code after the call carries it out —
+        # through the same methods, so a `try` inside a `try` passes it on.
+        self._ntmp += 1
+        ctx = {'code': f"_tc{self._ntmp}", 'ret': f"_tr{self._ntmp}",
+               'uses': set(), 'value': False}
+        outer = self._cur, self._levels, self._try_ctx
+        self._cur, self._levels, self._try_ctx = [], (), ctx
         self._indent += 1
-        if n.catch_body is not None or n.finally_body:
+        # `finally` in a defer of its own, registered first so it runs last:
+        # after the catch, whichever way the catch ends.
+        if n.finally_body:
             self._emit("defer func() {")
             self._indent += 1
-            if n.catch_body is not None:
-                self._helpers.add('str')
-                self._imports.add('reflect')
-                self._emit("if r := recover(); r != nil {")
-                self._indent += 1
-                self._emit('if reflect.TypeOf(r).String() == "*runtime.PanicNilError" { r = nil }')
-                var = n.catch_name or "_cryo_err"
-                self._emit(f"{gid(var)} := cryoStr(r)")
-                self._emit(f"_ = {gid(var)}")
-                self.te.push()
-                self.te.set(var, 'string')
-                for s in n.catch_body: self._gen(s)
-                self.te.pop()
-                self._indent -= 1
-                self._emit("}")
-            if n.finally_body:
-                self.te.push()
-                for s in n.finally_body: self._gen(s)
-                self.te.pop()
+            self.te.push()
+            for s in n.finally_body: self._gen(s)
+            self.te.pop()
+            self._indent -= 1
+            self._emit("}()")
+        if n.catch_body is not None:
+            self._helpers.add('str')
+            self._imports.add('reflect')
+            self._emit("defer func() {")
+            self._indent += 1
+            self._emit("if r := recover(); r != nil {")
+            self._indent += 1
+            self._emit('if reflect.TypeOf(r).String() == "*runtime.PanicNilError" { r = nil }')
+            var = n.catch_name or "_cryo_err"
+            self._emit(f"{gid(var)} := cryoStr(r)")
+            self._emit(f"_ = {gid(var)}")
+            self.te.push()
+            self.te.set(var, 'string')
+            for s in n.catch_body: self._gen(s)
+            self.te.pop()
+            self._indent -= 1
+            self._emit("}")
             self._indent -= 1
             self._emit("}()")
         self.te.push()
         for s in n.try_body: self._gen(s)
         self.te.pop()
+        if ctx['uses']:
+            self._emit("return")
         self._indent -= 1
+        body = self._cur
+        self._cur, self._levels, self._try_ctx = outer
+        if not ctx['uses']:
+            self._emit("func() {")
+            self._cur += body
+            self._emit("}()")
+            return
+        if ctx['value']:
+            self._emit(f"var {ctx['ret']} {go_type(self._cur_fn_ret)}")
+        self._emit(f"{ctx['code']} := func() ({ctx['code']} int) {{")
+        self._cur += body
         self._emit("}()")
+        for how in sorted(ctx['uses']):
+            jump = (self._ret(ctx['ret'] if ctx['value'] else None) if how == 1
+                    else self._break_text() or self._leave(2) if how == 2
+                    else "continue" if self._in_loop() else self._leave(3))
+            self._emit(f"if {ctx['code']} == {how} {{ {jump} }}")
 
     def _foreign(self, n: ForeignBlock):
         lang = n.lang.lower()
@@ -2853,7 +2923,7 @@ class CodeGenGo:
         elif lang in ('llm', 'prompt', 'ai'):
             escaped = n.code.strip().replace('`', '` + "`" + `')
             self._emit(f"// Prompt / LLM foreign block: {n.lang}")
-            self._emit(f"return `{escaped}`")
+            self._emit(self._ret(f"`{escaped}`"))
         elif lang in ('html', 'css'):
             # These used to become a lone comment, so a function whose entire
             # body was a page fragment compiled to an empty function and the
@@ -2938,7 +3008,7 @@ class CodeGenGo:
             if self.te.get(node.name) == 'unknown' and node.name in self._plain_enum_member:
                 return self._plain_enum_member[node.name]
             if node.name in self.te._zero_arg_enums and self.te.get(node.name) == 'unknown':
-                return f"{gid(node.name)}()"
+                return f"{self._enum_ctor_name(node.name)}()"
             if node.name in self._cur_mut_arr_params:
                 return f"(*{gid(node.name)})"
             return gid(node.name)
@@ -3070,6 +3140,8 @@ class CodeGenGo:
         gr = go_type(ret_t) if ret_t and ret_t not in ('void', 'unknown', 'null') else ''
         sig = f"func({params})" + (f" {gr}" if gr else "")
         prev_cur, prev_ret = self._cur, self._cur_fn_ret
+        prev_levels, prev_try = self._levels, self._try_ctx
+        self._levels, self._try_ctx = (), None
         buf: List[str] = []
         self._cur = buf
         self._cur_fn_ret = ret_t or 'void'
@@ -3079,10 +3151,13 @@ class CodeGenGo:
         self._indent += 1
         for s in node.body:
             self._gen(s)
+        if gr and (not node.body or not isinstance(node.body[-1], Return)):
+            self._emit('panic("unreachable")')
         self._indent -= 1
         self.te.pop()
         self._cur = prev_cur
         self._cur_fn_ret = prev_ret
+        self._levels, self._try_ctx = prev_levels, prev_try
         body = '\n'.join(buf)
         return sig + " {\n" + body + "\n" + ('\t' * self._indent) + "}"
 
@@ -3133,6 +3208,9 @@ class CodeGenGo:
                 fspecs = ', '.join(f'{{Name: "{fn}", Type: "{ft}"}}' for fn, ft in fdict.items())
                 smap_entries.append(f'"{sname}": {{{fspecs}}}')
             smap_go = f"map[string][]cryoFieldSpec{{{', '.join(smap_entries)}}}"
+            if target.replace(' ', '') == 'map<string,string>':
+                return (f"func() {gt} {{ _s := {src}; cryoJSONValidateStr(_s, {json.dumps(target)}, {smap_go}); "
+                        f"return cryoJSONStrMap(_s) }}()")
             if target in _STRUCT_NAMES:
                 return (f"func() {gt} {{ _s := {src}; cryoJSONValidateStr(_s, {json.dumps(target)}, {smap_go}); "
                         f"var _v {gid(target)}; _ = json.Unmarshal([]byte(_s), &_v); return &_v }}()")
@@ -3313,6 +3391,8 @@ class CodeGenGo:
             bare = callee[len(enum) + 1:]
             if self._member_to_enum.get(bare) == enum:
                 return gid(bare)
+            if bare in self._member_to_enum:        # another enum has the short name
+                return f"{gid(enum)}_{gid(bare)}_new"
         return gid(callee)
 
     def _call_arg_go(self, callee: str, idx: int, arg: Node) -> str:
@@ -3512,7 +3592,7 @@ class CodeGenGo:
             return f"strings.Split({self._expr(a[0])}, {self._expr(a[1])})"
         if c == 'join' and len(a) == 2:
             self._imports.add('strings')
-            return f"strings.Join({self._expr(a[0])}, {self._expr(a[1])})"
+            return f"strings.Join({self._expr_typed(a[0], 'string[]')}, {self._expr(a[1])})"
         if c == 'starts_with' and len(a) == 2:
             self._imports.add('strings')
             return f"strings.HasPrefix({self._expr(a[0])}, {self._expr(a[1])})"

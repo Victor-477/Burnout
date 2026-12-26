@@ -249,20 +249,30 @@ void cryo_assert(bool cond, const char* msg);
 void* cryo_check_null(void* p, const char* what);
 
 /* ---------- Excecao via setjmp ---------- */
+/* One frame per `try` being executed, on the C stack of the function it is in.
+   There used to be a single global jmp_buf, so an inner `try` replaced the
+   outer one for good and a `return` out of a `try` left it pointing into a
+   function that was gone. */
+typedef struct CryoTry {
+    jmp_buf         buf;
+    struct CryoTry* prev;
+} CryoTry;
+
 typedef struct {
-    jmp_buf  buf;
+    CryoTry* top;             /* NULL: nobody would catch */
     char     message[512];
-    bool     active;
 } CryoException;
 
 extern CryoException _cryo_exc;
 
-#define CRYO_TRY     if (!setjmp(_cryo_exc.buf)) { _cryo_exc.active = true;
-#define CRYO_CATCH(var) _cryo_exc.active = false; } else { char* var = _cryo_exc.message;
-#define CRYO_END_CATCH   }
-#define CRYO_FINALLY  /* finally always runs */
+void  cryo_unwind(void);      /* jump to the innermost try */
+char* cryo_caught(void);      /* the message, in a copy the next throw leaves alone */
+
+#define CRYO_TRY(t)   CryoTry t; t.prev = _cryo_exc.top; _cryo_exc.top = &t; \
+                      if (!setjmp(t.buf)) {
+#define CRYO_LEAVE(t) _cryo_exc.top = t.prev;
 #define CRYO_THROW(msg) do { \
     strncpy(_cryo_exc.message, (msg), 511); \
-    if (_cryo_exc.active) longjmp(_cryo_exc.buf, 1); \
+    if (_cryo_exc.top) cryo_unwind(); \
     else { fprintf(stderr, "[Cryo Exception] %s\n", (msg)); exit(1); } \
 } while(0)

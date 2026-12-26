@@ -738,6 +738,28 @@ check_selfhost('fn dbl(int x) -> int ={ return x * 2; } '
                'fn(int)->int c = pick(true); print(c(10));',         # 20
                "funcvalues", lines_fn=_out_lines)
 
+# jumps out of a `try`: the handler comes down, the `finally` runs, and a
+# `switch` stops a `break` but not a `continue`
+check_selfhost('fn f(int k) -> int ={ for (int i = 0; i < 3; i = i + 1) { '
+               'try { if (k == 1) { return 1; } if (k == 2) { break; } '
+               'if (k == 3) { continue; } if (k == 4) { throw("e"); } } '
+               'catch (string e) { throw("again"); } finally { print("f"); } } return 0; } '
+               'fn stale() -> string ={ try { for (int i = 0; i < 3; i = i + 1) { '
+               'try { break; } catch (string e) { return "old"; } } throw("new"); } '
+               'catch (string e) { return e; } return ""; } '
+               'fn ret(int x) -> int ={ try { return x; } catch (string e) { return 0; } } '
+               'print(f(1)); print(f(2)); print(f(3)); '
+               'try { print(f(4)); } catch (string e) { print(e); } '
+               'print(stale()); print(ret(5)); '
+               'try { throw("after"); } catch (string e) { print(e); }',
+               "tryjumps", lines_fn=_out_lines)
+check_selfhost('fn d(int s) -> int ={ int n = 0; int i = 0; while (i < 4) { i = i + 1; '
+               'switch (s) { case 1: if (i == 1) { break; } n = n + 1; '
+               'case 2: if (i == 2) { continue; } n = n + 5; default: n = n + 100; } '
+               'n = n + 1000; } return n; } '
+               'print(d(1)); print(d(2)); print(d(3));',
+               "switchjumps", lines_fn=_out_lines)
+
 # a function-typed struct field called directly (EMP ESCOPO L-16): `m.f(21)`
 # must read the field and CALL_VALUE it. The self-host used to compile every
 # method other than push to OP_LEN, so this printed the map's size. The value

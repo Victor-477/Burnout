@@ -17,7 +17,9 @@ import json
 import math
 from typing import Dict, List, Optional, Set, Tuple
 
+from control import LOOPS
 from ast_nodes import (
+    variant_tag,
     Program, Node, FunctionDecl, StructDecl, ImplDecl, EnumDecl, ConstDecl,
     SkillDecl, VarDecl, Assignment, CompoundAssignment, IndexAssignment,
     FieldAssignment, Increment, Return, If, While, For, DoWhile, ForEach,
@@ -738,14 +740,24 @@ def _cryo_json_check(val, spec, type_name, structs, field_ctx=None):
                 raise _CryoThrow(f"[Cryo JSON] invalid field '{field_ctx[0]}' for type '{field_ctx[1]}': expected {spec}")
             raise _CryoThrow(f"[Cryo JSON] invalid value for type '{type_name}'")
         et = base[:-2]
-        for x in val:
-            _cryo_json_check(x, et, et, structs)
+        for i, x in enumerate(val):
+            val[i] = _cryo_json_check(x, et, et, structs)
         return val
     if base.startswith('map<') and base.endswith('>'):
         if not isinstance(val, dict):
             if field_ctx:
                 raise _CryoThrow(f"[Cryo JSON] invalid field '{field_ctx[0]}' for type '{field_ctx[1]}': expected {spec}")
             raise _CryoThrow(f"[Cryo JSON] invalid value for type '{type_name}'")
+        vt = base[4:-1].split(',', 1)[-1].strip()
+        # `as map<string,string>` is how a mixed object is read (a request
+        # body), so a scalar of another type stays what it is. Only a number
+        # written without a fraction is made one.
+        for k, x in val.items():
+            if vt.rstrip('?') == 'number':
+                if isinstance(x, int) and not isinstance(x, bool):
+                    val[k] = float(x)
+            elif vt.rstrip('?') not in ('int', 'string', 'bool'):
+                val[k] = _cryo_json_check(x, vt, vt, structs)
         return val
     if base in structs:
         if not isinstance(val, dict):
@@ -759,7 +771,7 @@ def _cryo_json_check(val, spec, type_name, structs, field_ctx=None):
                 else:
                     raise _CryoThrow(f"[Cryo JSON] missing required field '{fname}' for type '{base}'")
             else:
-                _cryo_json_check(val[fname], ftype, ftype, structs, field_ctx=(fname, base))
+                val[fname] = _cryo_json_check(val[fname], ftype, ftype, structs, field_ctx=(fname, base))
         return val
     return val
 
@@ -1178,7 +1190,25 @@ def _cryo_base64url_decode(s):
 '''
 
 
+def _breaks_out(n: Switch) -> bool:
+    """Whether a `break` in `n` leaves `n` itself, not a loop or switch inside."""
+    todo = [s for c in n.cases for s in c.body] + list(n.default_body or [])
+    while todo:
+        s = todo.pop()
+        if isinstance(s, Break):
+            return True
+        if isinstance(s, (*LOOPS, Switch, Lambda)):
+            continue
+        for f in ('then_body', 'else_body', 'body', 'try_body', 'catch_body', 'finally_body'):
+            todo += getattr(s, f, None) or []
+        if isinstance(s, MatchStatement):
+            todo += [x for c in s.cases for x in c.body]
+    return False
+
+
 class CodeGenPython:
+    _sw_flags: List[str] = []     # `continue` flags of the switches being run as loops
+    _loops = 0                    # loops open in the current function
     def __init__(self, safe: bool = True, sandbox: bool = False):
         self.safe = safe
         self.sandbox = sandbox
@@ -1191,14 +1221,13 @@ class CodeGenPython:
         self._plain_members: Dict[str, int] = {}
         self._data_enums: Set[str] = set()
         self._zero_arg_enums: Set[str] = set()
+        self._member_enum: Dict[str, str] = {}      # member, both spellings -> enum
         self._user_fns: Set[str] = set()
         self._module_vars: Set[str] = set()
         self._in_fn = False
         self._fn_locals: Set[str] = set()
         self._in_try_fn = False
         self._cur_fn_ret: Optional[str] = None
-        # innermost last: None for a loop, [flag, continue, break] for a switch
-        self._break_ctx: List[Optional[list]] = []
         self._var_types: Dict[str, str] = {}
         self._struct_field_types: Dict[str, List[Tuple[str, str]]] = {}
 
@@ -1241,6 +1270,8 @@ class CodeGenPython:
                 self._struct_field_types[st.name] = [(f.name, f.field_type) for f in st.fields]
             elif isinstance(st, EnumDecl):
                 has_data = any(m.fields for m in st.members)
+                for m in st.members:
+                    self._member_enum[m.name] = self._member_enum[f"{st.name}_{m.name}"] = st.name
                 if has_data:
                     self._data_enums.add(st.name)
                     for m in st.members:
@@ -1396,75 +1427,17 @@ class CodeGenPython:
         self._emit(f"    {t} = {t}.get('val0')")
         return t
 
-    def _gen_stmt(self, n):
-        if isinstance(n, (While, DoWhile, For, ForEach)):
-            self._break_ctx.append(None)
-            self._gen_stmt_raw(n)
-            self._break_ctx.pop()
+    def _gen_stmt(self, n: Node):
+        if isinstance(n, LOOPS):
+            flags, self._sw_flags = self._sw_flags, []
+            self._loops += 1
+            self._gen_stmt_one(n)
+            self._loops -= 1
+            self._sw_flags = flags
         else:
-            self._gen_stmt_raw(n)
+            self._gen_stmt_one(n)
 
-    def _gen_switch_chain(self, n: Switch):
-        subj = self._fresh('_sw')
-        self._emit(f"{subj} = {self._expr(n.subject)}")
-        first = True
-        for c in n.cases:
-            conds = ' or '.join(f"_cryo_eq({subj}, {self._expr(v)})" for v in c.values)
-            kw = 'if' if first else 'elif'
-            first = False
-            self._emit(f"{kw} {conds}:")
-            self._indent += 1
-            if not c.body:
-                self._emit("pass")
-            else:
-                for s in c.body:
-                    self._gen_stmt(s)
-            self._indent -= 1
-        if n.default_body is not None:
-            if first:
-                for s in n.default_body:
-                    self._gen_stmt(s)
-            else:
-                self._emit("else:")
-                self._indent += 1
-                if not n.default_body:
-                    self._emit("pass")
-                else:
-                    for s in n.default_body:
-                        self._gen_stmt(s)
-                self._indent -= 1
-        return
-
-    def _gen_switch(self, n: Switch):
-        """An if/elif chain, inside a loop that runs once so `break` leaves it.
-
-        Python has no switch: a bare `break` in a case was a SyntaxError
-        outside a loop, and inside one it ended the LOOP. `continue` means the
-        loop around the switch, so it is a flag plus a break, tested after.
-        """
-        body_at = len(self._out)
-        ctx = [self._fresh('_cont'), False, False]     # flag, continue used, break used
-        self._break_ctx.append(ctx)
-        self._gen_switch_chain(n)
-        self._break_ctx.pop()
-        flag, cont_used, break_used = ctx
-        if not (cont_used or break_used):
-            return
-        pad = '    ' * self._indent
-        chain = ['    ' + ln.replace('\n', '\n    ') if ln else ln for ln in self._out[body_at:]]
-        del self._out[body_at:]
-        if cont_used:
-            self._emit(f"{flag} = False")
-        self._emit("while True:")
-        self._out.extend(chain)
-        self._out.append(pad + '    break')
-        if cont_used:
-            self._emit(f"if {flag}:")
-            self._indent += 1
-            self._gen_stmt_raw(Continue())
-            self._indent -= 1
-
-    def _gen_stmt_raw(self, n: Node):
+    def _gen_stmt_one(self, n: Node, wrapped: bool = False):
         if isinstance(n, (StructDecl, EnumDecl, Import, ModuleImport, Library, PermissionsDecl)):
             return
         if isinstance(n, VarDecl):
@@ -1604,15 +1577,11 @@ class CodeGenPython:
             self._safe_stack.pop()
             return
         if isinstance(n, Break):
-            if self._break_ctx and self._break_ctx[-1] is not None:
-                self._break_ctx[-1][2] = True
             self._emit("break")
             return
         if isinstance(n, Continue):
-            ctx = self._break_ctx[-1] if self._break_ctx else None
-            if ctx is not None:
-                ctx[1] = True
-                self._emit(f"{ctx[0]} = True")
+            if self._sw_flags:
+                self._emit(f"{self._sw_flags[-1]} = True")
                 self._emit("break")
             else:
                 self._emit("continue")
@@ -1651,8 +1620,54 @@ class CodeGenPython:
                     self._gen_stmt(s)
                 self._indent -= 1
             return
+        if isinstance(n, Switch) and _breaks_out(n) and not wrapped:
+            # `break` leaves the switch, and Python has no statement for that:
+            # run the chain once inside a loop. A `continue` then belongs to
+            # the loop OUTSIDE, so it leaves this one and is repeated there.
+            flag = self._fresh('_swc')
+            self._emit(f"{flag} = False")
+            self._emit("while True:")
+            self._indent += 1
+            self._sw_flags.append(flag)
+            self._gen_stmt_one(n, wrapped=True)
+            self._sw_flags.pop()
+            self._emit("break")
+            self._indent -= 1
+            if self._loops:
+                self._emit(f"if {flag}:")
+                self._indent += 1
+                self._gen_stmt(Continue())
+                self._indent -= 1
+            return
         if isinstance(n, Switch):
-            self._gen_switch(n)
+            subj = self._fresh('_sw')
+            self._emit(f"{subj} = {self._expr(n.subject)}")
+            first = True
+            for c in n.cases:
+                conds = ' or '.join(f"_cryo_eq({subj}, {self._expr(v)})" for v in c.values)
+                kw = 'if' if first else 'elif'
+                first = False
+                self._emit(f"{kw} {conds}:")
+                self._indent += 1
+                if not c.body:
+                    self._emit("pass")
+                else:
+                    for s in c.body:
+                        self._gen_stmt(s)
+                self._indent -= 1
+            if n.default_body is not None:
+                if first:
+                    for s in n.default_body:
+                        self._gen_stmt(s)
+                else:
+                    self._emit("else:")
+                    self._indent += 1
+                    if not n.default_body:
+                        self._emit("pass")
+                    else:
+                        for s in n.default_body:
+                            self._gen_stmt(s)
+                    self._indent -= 1
             return
         if isinstance(n, MatchStatement):
             subj = self._fresh('_m')
@@ -1676,7 +1691,7 @@ class CodeGenPython:
                             self._gen_stmt(s)
                     self._indent -= 1
                 else:
-                    tag = c.pattern_name.split('_')[-1] if '_' in c.pattern_name else c.pattern_name
+                    tag = variant_tag(c.pattern_name, self._member_enum.get(c.pattern_name))
                     self._emit(f"if not {matched} and isinstance({subj}, dict) and {subj}.get('tag') == {json.dumps(tag)}:")
                     self._indent += 1
                     for i, vname in enumerate(c.pattern_vars):
@@ -1853,6 +1868,7 @@ class CodeGenPython:
         lname = self._fresh('_cryo_lam')
         params = ', '.join(pyid(pn) for _pt, pn in node.params)
         saved_out, saved_indent = self._out, self._indent
+        saved_sw, self._sw_flags, saved_loops, self._loops = self._sw_flags, [], self._loops, 0
         saved_locals = self._fn_locals
         buf: List[str] = []
         self._out = buf
@@ -1866,6 +1882,7 @@ class CodeGenPython:
             for s in node.body:
                 self._gen_stmt(s)
         self._out, self._indent, self._fn_locals = saved_out, saved_indent, saved_locals
+        self._sw_flags, self._loops = saved_sw, saved_loops
         # Emit nested inside current function scope so closures capture enclosing locals!
         for ln in buf:
             self._emit(ln)
@@ -1910,8 +1927,8 @@ class CodeGenPython:
         if name == 'gcd': return f"_cryo_gcd({A(0)}, {A(1)})"
         if name == 'hypot': return f"_math.hypot(float({A(0)}), float({A(1)}))"
         if name == 'has': return f"({A(1)} in {A(0)})"
-        # Sorted by text, as on every other engine: a dict iterates in insertion
-        # order, so keys({"b":1,"a":2}) was b,a here and a,b everywhere else.
+        # Sorted by text, as every other engine answers; insertion order is
+        # Python's own habit and made the same program print differently.
         if name == 'keys': return f"sorted({A(0)}.keys(), key=_cryo_str)"
         if name == 'remove': return f"{A(0)}.pop({A(1)}, None)"
         if name == 'sort': return f"_cryo_sort({A(0)})"

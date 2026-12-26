@@ -3,6 +3,7 @@
 #  Burnout — Go VM vs C VM Parity Test (Pyro)
 # ============================================================
 import glob
+import hashlib as _hashlib
 import os
 import sys
 import subprocess
@@ -144,20 +145,21 @@ def test_parity():
         c_args = [C_VM, tmp_pyro]
         cvm_code, cvm_out, cvm_err = run_command(c_args)
         
+        # polyglot_exec() runs other languages' toolchains, which the C VM
+        # refuses by name. That refusal is the documented answer, not a parity
+        # failure; anything else it prints is still compared.
+        if "polyglot_exec" in (cvm_err or "") and "requires the" in cvm_err:
+            print(f"Skipping {filename} (polyglot_exec: refused by the C VM)")
+            skipped += 1
+            os.remove(tmp_pyro)
+            continue
+
         # Clean up temp file
         try:
             os.remove(tmp_pyro)
         except OSError:
             pass
             
-        # Phase 18 — foreign blocks (`>node(…)`) run only on the Go and C# VMs.
-        # The C VM refuses them by design, so this is a documented gap, decided
-        # by the refusal itself rather than by filename.
-        if "polyglot_exec() requires the Go/C# Pyro VM" in cvm_err:
-            print(f"Skipping {filename} (foreign block: the C VM refuses polyglot_exec)")
-            skipped += 1
-            continue
-
         # Compare outputs
         # The 'go run' output may include some warnings or go-compiling messages, so
         # we must filter them or ensure stderr is clean.
@@ -414,6 +416,17 @@ def test_parity():
          # and the ordinary needle must still behave
          'print(replace("abc", "b", "-")); print(replace("abc", "z", "-"));',
          "-a-b-c-\n-\nabc\nxyaxybxy\na-c\nabc"),
+        # The C VM never compiled with the SHA-512 family in it, so nothing had
+        # compared these. The values are Python's hashlib's.
+        ("crypto", 'print(sha512("abc")); print(sha512(repeat("a", 112))); '
+                   'print(pbkdf2_sha256("password", "salt", 2, 32)); '
+                   'print(base64url_decode(base64url_encode("Ação!?"))); '
+                   'try { print(base64url_decode("**")); } catch (string e) { print("E"); } '
+                   'print(len(random_token(8)));',
+         _hashlib.sha512(b"abc").hexdigest() + "\n"
+         + _hashlib.sha512(b"a" * 112).hexdigest() + "\n"
+         + _hashlib.pbkdf2_hmac("sha256", b"password", b"salt", 2, 32).hex() + "\n"
+         + "Ação!?\nE\n16"),
         ("stdlib2", 'print(pad_start("7", 3, "0")); print(pad_start("x", 5, "ab")); '
                     'print(pad_end("x", 5, "ab")); print(pad_start("toolong", 3, " ")); '
                     'int[] a = [1, 2, 3]; int[] b = [4, 5]; int[] c = concat(a, b); '
