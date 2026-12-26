@@ -1,6 +1,11 @@
 /* ============================================================
    Cryo Language — C Runtime Implementation  (v0.3)
    ============================================================ */
+/* popen/pclose are POSIX: under -std=c11 glibc hides them, and an undeclared
+   popen returns `int` — a truncated FILE*, so exec() crashed on 64-bit. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
 #include "cryo_runtime.h"
 #include <ctype.h>
 #include <errno.h>
@@ -49,15 +54,23 @@ static char* cryo_read_line(FILE* f) {
 }
 
 /* Excecao global */
-CryoException _cryo_exc = {.active = false};
+CryoException _cryo_exc = {.top = NULL};
+
+void cryo_unwind(void) {
+    CryoTry* t = _cryo_exc.top;
+    _cryo_exc.top = t->prev;      /* a throw from the catch goes further out */
+    longjmp(t->buf, 1);
+}
+
+char* cryo_caught(void) { return cryo_strdup(_cryo_exc.message); }
 
 /* ---------- Security: checked arithmetic ---------- */
 
 static void _cryo_fatal(const char* kind, const char* detail) {
-    if (_cryo_exc.active) {
+    if (_cryo_exc.top) {
         snprintf(_cryo_exc.message, sizeof(_cryo_exc.message),
                  "[Cryo Security] %s: %s", kind, detail);
-        longjmp(_cryo_exc.buf, 1);
+        cryo_unwind();
     }
     fflush(stdout);   /* abort() skips stdio flush: keep what was printed */
     fprintf(stderr, "[Cryo Security] %s: %s\n", kind, detail);
@@ -116,10 +129,10 @@ void cryo_assert(bool cond, const char* msg) {
        that text is compared against the other engines. It deliberately does
        NOT go through CRYO_THROW, which would prefix it with
        "[Cryo Exception] " and make the two disagree. */
-    if (_cryo_exc.active) {
+    if (_cryo_exc.top) {
         snprintf(_cryo_exc.message, sizeof(_cryo_exc.message),
                  "[Cryo Assert] %s", m);
-        longjmp(_cryo_exc.buf, 1);
+        cryo_unwind();
     }
     fflush(stdout);   /* abort() skips stdio flush: keep what was printed */
     fprintf(stderr, "[Cryo Assert] %s\n", m);
@@ -171,10 +184,10 @@ void cryo_array_push(CryoArray* a, uint64_t v) {
  * does not. Tidying that up here would just be a third spelling. */
 uint64_t cryo_array_get(CryoArray* a, int64_t i) {
     if (i < 0 || i >= a->length) {
-        if (_cryo_exc.active) {
+        if (_cryo_exc.top) {
             snprintf(_cryo_exc.message, sizeof(_cryo_exc.message),
                      "[Cryo Security] IndexError: index %" PRId64 " out of bounds (len=%" PRId64 ")", i, a->length);
-            longjmp(_cryo_exc.buf, 1);
+            cryo_unwind();
         }
         fprintf(stderr, "[Cryo Security] IndexError: index %" PRId64
                         " out of bounds (len=%" PRId64 ")\n", i, a->length);
@@ -185,10 +198,10 @@ uint64_t cryo_array_get(CryoArray* a, int64_t i) {
 
 void cryo_array_set(CryoArray* a, int64_t i, uint64_t v) {
     if (i < 0 || i >= a->length) {
-        if (_cryo_exc.active) {
+        if (_cryo_exc.top) {
             snprintf(_cryo_exc.message, sizeof(_cryo_exc.message),
                      "[Cryo Security] IndexError: index %" PRId64 " out of bounds", i);
-            longjmp(_cryo_exc.buf, 1);
+            cryo_unwind();
         }
         fprintf(stderr, "[Cryo Security] IndexError: index %" PRId64
                         " out of bounds\n", i);
@@ -440,10 +453,10 @@ char* cryo_arr_to_str_b(CryoArray* a) { return cryo_arr_join(a, cryo_arr_el_b, f
    formats as "kind: detail" — this message has no kind, and the two runtimes
    are compared byte for byte by test_c_vm.py. */
 static void _cryo_unwrap_null(void) {
-    if (_cryo_exc.active) {
+    if (_cryo_exc.top) {
         snprintf(_cryo_exc.message, sizeof(_cryo_exc.message),
                  "[Cryo Security] unwrap of null value");
-        longjmp(_cryo_exc.buf, 1);
+        cryo_unwind();
     }
     fflush(stdout);   /* abort() skips stdio flush: keep what was printed */
     fprintf(stderr, "[Cryo Security] unwrap of null value\n");
@@ -558,10 +571,10 @@ char* cryo_str_index(const char* s, int64_t i) {
             ci++;
         }
     }
-    if (_cryo_exc.active) {
+    if (_cryo_exc.top) {
         snprintf(_cryo_exc.message, sizeof(_cryo_exc.message),
                  "[Cryo Security] IndexError: string index out of bounds");
-        longjmp(_cryo_exc.buf, 1);
+        cryo_unwind();
     }
     fprintf(stderr,
             "[Cryo Security] IndexError: string index out of bounds\n");

@@ -220,6 +220,14 @@ struct Thrown {
     explicit Thrown(const std::string& v) : value(v) {}
 };
 
+// Runs a `finally` block on the way out of the scope it is declared in.
+struct Finally {
+    std::function<void()> body;
+    explicit Finally(std::function<void()> b) : body(std::move(b)) {}
+    Finally(const Finally&) = delete;
+    ~Finally() noexcept(false) { body(); }
+};
+
 // ── integer arithmetic ──
 
 inline void fault(const std::string& msg) { throw Thrown(msg); }

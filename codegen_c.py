@@ -282,7 +282,8 @@ class TypeEnv:
         if isinstance(node, StructInit):
             return node.struct_name
         if isinstance(node, ArrayLiteral):
-            return 'array'
+            et = self.infer(node.elements[0]) if node.elements else 'unknown'
+            return 'array' if et in ('unknown', 'null') else et + '[]'
         if isinstance(node, FieldAccess):
             ot = self.infer(node.obj)
             if node.field == 'length': return 'int'
@@ -297,6 +298,24 @@ class TypeEnv:
                 return map_kv(at)[1]
             return elem_type(at)
         return 'unknown'
+
+
+def _is_ref(t: str) -> bool:
+    """A value that sits in an array slot as a pointer of its own type."""
+    return t in _STRUCT_NAMES or t.endswith('[]') or is_map(t)
+
+
+def _has_try(body) -> bool:
+    todo = list(body)
+    while todo:
+        s = todo.pop()
+        if isinstance(s, TryCatch):
+            return True
+        for f in ('then_body', 'else_body', 'body', 'default_body'):
+            todo += getattr(s, f, None) or []
+        if isinstance(s, Switch):
+            todo += [x for c in s.cases for x in c.body]
+    return False
 
 
 # ── CodeGen C ────────────────────────────────────────────────
@@ -331,6 +350,11 @@ class CodeGenC:
         self._safe_default = safe          # global --safe mode
         self._safe_stack:  List[bool] = [] # override by safe/unsafe blocks
         self._loop_depth = 0               # validates break/continue
+        self._tries: List[tuple] = []        # open `try`s: (frame, finally body)
+        self._level_tries: List[tuple] = []  # per loop/switch: (is a loop, tries outside it)
+        self._switches: List[list] = []      # string switches: [label, depth, used, tries]
+        self._ntry = 0
+        self._vol = False                    # the function being compiled has a `try`
         self._fe = 0                       # for-each index counter
 
     @property
@@ -506,8 +530,9 @@ class CodeGenC:
 
     def _fn(self, n: FunctionDecl):
         ret = c_type(n.return_type or 'void')
+        self._vol = _has_try(n.body)
         params = ', '.join(
-            f"{c_type(pt)} {pn}" for pt, pn in n.params
+            f"{self._local_type(pt)} {pn}" for pt, pn in n.params
         ) or 'void'
         self._emit(f"{ret} {n.name}({params}) {{")
         self._indent = 1
@@ -520,19 +545,62 @@ class CodeGenC:
             self._gen(s)
         self.te.pop()
         self._cur_ret = prev_ret
+        self._vol = False
         self._indent = 0
         self._emit("}")
         self._emit()
 
+    def _field_value(self, v: Node, t: str) -> str:
+        return self._opt_value(v, t) if is_optional(t) else self._typed(v, t)
+
+    def _local_type(self, t: str) -> str:
+        """The C type of a local. In a function with a `try` it is volatile:
+        after a longjmp any other local changed since the setjmp has no
+        defined value (C11 7.13.2.1), and gcc -O2 does give back the old one."""
+        ct = c_type(t)
+        if not self._vol:
+            return ct
+        return f"{ct} volatile" if ct.endswith('*') else f"volatile {ct}"
+
+    def _typed(self, node: Node, t: Optional[str]) -> str:
+        """`node` as an expression of type `t`, which an array or map literal
+        needs: its elements say nothing about `[]` or `{}`."""
+        if isinstance(node, ArrayLiteral):
+            return self._array_value(node, t)
+        if isinstance(node, MapLiteral) and t and is_map(t):
+            kt, vt = map_kv(t)
+            self._fe += 1
+            m = f"_m{self._fe}"
+            sets = ''.join(f" cryo_map_set({m}, {_U64_TO[kt]}({self._typed(k, kt)}), "
+                           f"{_U64_TO[vt]}({self._typed(v, vt)}));" for k, v in node.pairs)
+            return (f"({{ {c_type(t)} {m} = cryo_map_new({1 if kt == 'string' else 0});"
+                    f"{sets} {m}; }})")
+        return self._expr(node)
+
+    def _array_value(self, node: ArrayLiteral, t: Optional[str] = None) -> str:
+        """An array literal where C wants an expression: a statement expression,
+        which gcc, clang and tcc all take."""
+        et = elem_type(t) if t and t.endswith('[]') else 'unknown'
+        if et == 'unknown' and node.elements:
+            et = self.te.infer(node.elements[0])
+        self._fe += 1
+        a = f"_a{self._fe}"
+        out = ''
+        for e in node.elements:
+            v = self._typed(e, et)
+            out += (f" {_PUSH_FN[et]}({a}, {v});" if et in _PUSH_FN
+                    else f" cryo_array_push({a}, (uint64_t)(uintptr_t)({v}));")
+        return f"({{ CryoArray* {a} = cryo_array_new();{out} {a}; }})"
+
     def _var(self, n: VarDecl):
         self.te.set(n.name, n.var_type)
-        t = c_type(n.var_type)
+        t = self._local_type(n.var_type)
         if isinstance(n.value, ArrayLiteral):
             et = elem_type(n.var_type)
             self._emit(f"{t} {n.name} = cryo_array_new();")
             for elem in n.value.elements:
-                if et in _STRUCT_NAMES:
-                    self._emit(f"cryo_array_push({n.name}, (uint64_t)(uintptr_t)({self._expr(elem)}));")
+                if _is_ref(et):
+                    self._emit(f"cryo_array_push({n.name}, (uint64_t)(uintptr_t)({self._typed(elem, et)}));")
                 else:
                     fn = _PUSH_FN.get(et, 'cryo_array_push')
                     self._emit(f"{fn}({n.name}, {self._expr(elem)});")
@@ -577,8 +645,8 @@ class CodeGenC:
             et = elem_type(n.var_type)
             self._emit(f"{n.name} = cryo_array_new();")
             for elem in n.value.elements:
-                if et in _STRUCT_NAMES:
-                    self._emit(f"cryo_array_push({n.name}, (uint64_t)(uintptr_t)({self._expr(elem)}));")
+                if _is_ref(et):
+                    self._emit(f"cryo_array_push({n.name}, (uint64_t)(uintptr_t)({self._typed(elem, et)}));")
                 else:
                     fn = _PUSH_FN.get(et, 'cryo_array_push')
                     self._emit(f"{fn}({n.name}, {self._expr(elem)});")
@@ -636,17 +704,18 @@ class CodeGenC:
                 "backend: strings are immutable. Build a new string with "
                 "substr()/+ instead")
         et = elem_type(ot)
-        if et in _STRUCT_NAMES:
-            self._emit(f"cryo_array_set({obj}, {self._expr(n.index)}, (uint64_t)(uintptr_t)({self._expr(n.value)}));")
+        if _is_ref(et):
+            self._emit(f"cryo_array_set({obj}, {self._expr(n.index)}, (uint64_t)(uintptr_t)({self._typed(n.value, et)}));")
             return
         fn = _SET_FN.get(et, 'cryo_array_set')
         self._emit(f"{fn}({obj}, {self._expr(n.index)}, {self._expr(n.value)});")
 
     def _field_assign(self, n: FieldAssignment):
-        self._emit(f"({self._expr(n.obj)})->{n.field} = {self._expr(n.value)};")
+        t = self.te.struct_field(self.te.infer(n.obj), n.field)
+        self._emit(f"({self._expr(n.obj)})->{n.field} = {self._field_value(n.value, t)};")
 
     def _assign(self, n: Assignment):
-        self._emit(f"{n.name} = {self._expr(n.value)};")
+        self._emit(f"{n.name} = {self._field_value(n.value, self.te.get(n.name))};")
 
     def _compound(self, n: CompoundAssignment):
         self._emit(f"{n.name} {n.op} {self._expr(n.value)};")
@@ -655,12 +724,20 @@ class CodeGenC:
         self._emit(f"{n.name}{n.op};")
 
     def _return(self, n: Return):
+        ret = getattr(self, '_cur_ret', None)
         if n.value is None:
+            self._leave(0)
             self._emit("return;")
-        elif getattr(self, '_cur_ret', None) and is_optional(self._cur_ret):
-            self._emit(f"return {self._opt_value(n.value, self._cur_ret)};")
-        else:
-            self._emit(f"return {self._expr(n.value)};")
+            return
+        val = (self._opt_value(n.value, ret) if ret and is_optional(ret)
+               else self._typed(n.value, ret))
+        if self._tries and ret and ret != 'void':
+            # Evaluated while the `try` still holds: it may throw.
+            tmp = self._frame() + "_r"
+            self._emit(f"{c_type(ret)} {tmp} = {val};")
+            self._leave(0)
+            val = tmp
+        self._emit(f"return {val};")
 
     def _if(self, n: If):
         self._emit(f"if ({self._expr(n.condition)}) {{")
@@ -702,8 +779,10 @@ class CodeGenC:
         self._emit(f"while ({self._expr(n.condition)}) {{")
         self._indent += 1
         self.te.push()
+        self._level_tries.append((True, len(self._tries)))
         self._loop_depth += 1
         for s in n.body: self._gen(s)
+        self._level_tries.pop()
         self._loop_depth -= 1
         self.te.pop()
         self._indent -= 1
@@ -716,8 +795,10 @@ class CodeGenC:
         self._emit(f"for ({init_s}; {cond_s}; {upd_s}) {{")
         self._indent += 1
         self.te.push()
+        self._level_tries.append((True, len(self._tries)))
         self._loop_depth += 1
         for s in n.body: self._gen(s)
+        self._level_tries.pop()
         self._loop_depth -= 1
         self.te.pop()
         self._indent -= 1
@@ -727,8 +808,10 @@ class CodeGenC:
         self._emit("do {")
         self._indent += 1
         self.te.push()
+        self._level_tries.append((True, len(self._tries)))
         self._loop_depth += 1
         for s in n.body: self._gen(s)
+        self._level_tries.pop()
         self._loop_depth -= 1
         self.te.pop()
         self._indent -= 1
@@ -736,32 +819,50 @@ class CodeGenC:
 
     def _foreach(self, n: ForEach):
         idx = f"_fe{self._fe}"; self._fe += 1
-        arr = self._expr(n.iterable)
+        # Into a variable: the loop reads it on every turn, and `split(s, ",")`
+        # or a literal would be built again each time.
+        arr = f"_it{idx}"
+        self._emit("{")
+        self._indent += 1
         et  = n.var_type
+        self._emit(f"CryoArray* {arr} = {self._typed(n.iterable, f'{et}[]')};")
         get = _GET_FN.get(et, 'cryo_array_get')
         self._emit(f"for (int64_t {idx} = 0; {idx} < ({arr})->length; {idx}++) {{")
         self._indent += 1
         self.te.push()
         self.te.set(n.var_name, et)
-        if et in _STRUCT_NAMES:
-            self._emit(f"{c_type(et)} {n.var_name} = ({c_type(et)})(uintptr_t)cryo_array_get({arr}, {idx});")
+        if _is_ref(et):
+            self._emit(f"{self._local_type(et)} {n.var_name} = ({c_type(et)})(uintptr_t)cryo_array_get({arr}, {idx});")
         else:
-            self._emit(f"{c_type(et)} {n.var_name} = {get}({arr}, {idx});")
+            self._emit(f"{self._local_type(et)} {n.var_name} = {get}({arr}, {idx});")
+        self._level_tries.append((True, len(self._tries)))
         self._loop_depth += 1
         for s in n.body: self._gen(s)
+        self._level_tries.pop()
         self._loop_depth -= 1
         self.te.pop()
         self._indent -= 1
         self._emit("}")
+        self._indent -= 1
+        self._emit("}")
 
     def _break(self, n: Break):
-        if self._loop_depth == 0:
+        if self._loop_depth == 0 and not self._switches:
             raise CodeGenError("'break' out of a loop")
+        # A string `switch` is an if/else chain here: jump past it, or the
+        # `break` would leave the loop around it.
+        if self._switches and self._switches[-1][1] == self._loop_depth:
+            self._leave(self._switches[-1][3])
+            self._switches[-1][2] = True
+            self._emit(f"goto {self._switches[-1][0]};")
+            return
+        self._leave(self._level_tries[-1][1])
         self._emit("break;")
 
     def _continue(self, n: Continue):
         if self._loop_depth == 0:
             raise CodeGenError("'continue' out of a loop")
+        self._leave(next((t for loop, t in reversed(self._level_tries) if loop), 0))
         self._emit("continue;")
 
     def _switch(self, n: Switch):
@@ -773,6 +874,7 @@ class CodeGenC:
         self._emit(f"switch ({self._expr(n.subject)}) {{")
         self._indent += 1
         # each case inside a switch breaks by default (no implicit fall-through)
+        self._level_tries.append((False, len(self._tries)))
         self._loop_depth += 1  # allows 'break' inside case
         for case in n.cases:
             for v in case.values:
@@ -793,6 +895,7 @@ class CodeGenC:
             if not self._terminates(n.default_body):
                 self._emit("break;")
             self._indent -= 1
+        self._level_tries.pop()
         self._loop_depth -= 1
         self._indent -= 1
         self._emit("}")
@@ -803,7 +906,10 @@ class CodeGenC:
         return bool(body) and isinstance(body[-1], (Return, Break, Continue))
 
     def _switch_as_if(self, n: Switch):
-        subj = self._expr(n.subject)
+        self._fe += 1
+        subj = f"_sws{self._fe}"
+        self._emit(f"char* {subj} = {self._expr(n.subject)};")
+        self._switches.append([f"_sw{self._fe}", self._loop_depth, False, len(self._tries)])
         first = True
         for case in n.cases:
             conds = ' || '.join(f"cryo_str_eq({subj}, {self._expr(v)})"
@@ -825,6 +931,9 @@ class CodeGenC:
             self._indent -= 1
         if not first or n.default_body is not None:
             self._emit("}")
+        label, _depth, used, _t = self._switches.pop()
+        if used:
+            self._emit(f"{label}: ;")
 
     def _assert(self, n: Assert):
         cond = self._expr(n.condition)
@@ -889,32 +998,72 @@ class CodeGenC:
         return self._expr(node)
 
     def _try(self, n: TryCatch):
-        # CRYO_TRY macro opens:  if (!setjmp(...)) { active=true;
-        self._emit("CRYO_TRY")
+        """A `try` installs a CryoTry frame; leaving it, by whatever way, has
+        to take the frame down and run the `finally`. `_tries` lists what is
+        open as (frame, finally body) so that a jump out knows (_leave)."""
+        final = n.finally_body or None
+        self._emit("{")
+        self._indent += 1
+        if final:
+            # A second frame around the whole: a `throw` from the catch runs
+            # the block and goes on.
+            outer = self._frame()
+            self._emit(f"CRYO_TRY({outer})")
+            self._indent += 1
+            self._tries.append((outer, final))
+            self._emit("{")
+        t = self._frame()
+        self._emit(f"CRYO_TRY({t})")
+        self._indent += 1
+        self._tries.append((t, None))
+        self._stmts(n.try_body)
+        self._tries.pop()
+        self._emit(f"CRYO_LEAVE({t})")
+        self._indent -= 1
+        self._emit("} else {")
         self._indent += 1
         self.te.push()
-        for s in n.try_body: self._gen(s)
+        if n.catch_name:
+            self.te.set(n.catch_name, 'string')
+            self._emit(f"char* {n.catch_name} = cryo_caught(); (void){n.catch_name};")
+        self._stmts(n.catch_body or [])
         self.te.pop()
         self._indent -= 1
-        if n.catch_body is not None:
-            var = n.catch_name or '_cryo_err'
-            self._emit(f"CRYO_CATCH({var})")
-            self._indent += 1
-            self.te.push()
-            self.te.set(var, 'string')
-            for s in n.catch_body: self._gen(s)
-            self.te.pop()
+        self._emit("}")
+        if final:
+            self._emit("}")
+            self._tries.pop()
+            self._emit(f"CRYO_LEAVE({outer})")
+            self._stmts(final)
             self._indent -= 1
-        self._emit("CRYO_END_CATCH")
-        # Finally: always emitted after try/catch block
-        if n.finally_body:
-            self._emit("CRYO_FINALLY {")
+            self._emit("} else {")
             self._indent += 1
-            self.te.push()
-            for s in n.finally_body: self._gen(s)
-            self.te.pop()
+            self._emit(f"char* {outer}_x = cryo_caught();")
+            self._stmts(final)
+            self._emit(f"CRYO_THROW({outer}_x);")
             self._indent -= 1
             self._emit("}")
+        self._indent -= 1
+        self._emit("}")
+
+    def _frame(self) -> str:
+        self._ntry += 1
+        return f"_try{self._ntry}"
+
+    def _stmts(self, body):
+        self.te.push()
+        for s in body:
+            self._gen(s)
+        self.te.pop()
+
+    def _leave(self, down_to: int):
+        saved = self._tries
+        for i in range(len(saved) - 1, down_to - 1, -1):
+            frame, final = saved[i]
+            self._emit(f"CRYO_LEAVE({frame})")
+            self._tries = saved[:i]
+            self._stmts(final or [])
+        self._tries = saved
 
     def _import(self, n: Import):
         self._emit(f"/* [CRYO] import >{n.lang}< */")
@@ -1029,17 +1178,19 @@ class CodeGenC:
                 # with the VM's text.
                 return f"cryo_str_index({obj}, {idx})"
             et  = elem_type(at)
-            if et in _STRUCT_NAMES:
+            if _is_ref(et):
                 return f"(({c_type(et)})(uintptr_t)cryo_array_get({obj}, {idx}))"
             fn  = _GET_FN.get(et, 'cryo_array_get')
             return f"{fn}({obj}, {idx})"
 
         if isinstance(node, ArrayLiteral):
-            return "/* inline-array */"
+            return self._array_value(node)
 
         if isinstance(node, StructInit):
             # Heap-allocated via __cryo_new_<Type>((Type){ .field = val, ... })
-            fields = ', '.join(f".{k} = {self._expr(v)}" for k, v in node.fields)
+            fields = ', '.join(
+                f".{k} = {self._field_value(v, self.te.struct_field(node.struct_name, k))}"
+                for k, v in node.fields)
             body = fields if fields else "0"
             return f"__cryo_new_{node.struct_name}(({node.struct_name}){{{body}}})"
 
@@ -1352,7 +1503,9 @@ class CodeGenC:
         m    = node.method
 
         if m == 'push':
-            if et in _STRUCT_NAMES:
+            if node.args:
+                args = [self._typed(node.args[0], et)]
+            if _is_ref(et):
                 return f"cryo_array_push({obj}, (uint64_t)(uintptr_t)({args[0] if args else '0'}))"
             fn = _PUSH_FN.get(et, 'cryo_array_push')
             return f"{fn}({obj}, {args[0] if args else '0'})"

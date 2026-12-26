@@ -361,7 +361,9 @@ class CodeGenCpp:
         self._cur: List[str] = self._main
         self._safe_default = safe
         self._safe_stack: List[bool] = []
+        self._switches: List[list] = []   # [label, loop depth, used]
         self._loop_depth = 0
+        self._struct_names: List[str] = []
         self._tmp = 0
         self._imported_langs: Set[str] = set()
         self._plain_enum_member: Dict[str, str] = {}
@@ -421,6 +423,7 @@ class CodeGenCpp:
             if isinstance(n, StructDecl):
                 self.te.reg_struct(n.name, {f.name: f.field_type for f in n.fields})
                 _STRUCT_NAMES.add(n.name)
+                self._struct_names.append(n.name)
             elif isinstance(n, EnumDecl):
                 self.te.reg_enum(n.name)
                 _ENUM_NAMES.add(n.name)
@@ -470,6 +473,9 @@ class CodeGenCpp:
         ]
         lines += [f"#include <{h}>" for h in sorted(self._includes)]
         lines.append("")
+        # Every struct by name first: a field may hold one declared further
+        # down (or its own type), and only as a pointer.
+        lines += [f"struct {s};" for s in self._struct_names]
         if self._types:
             lines += ["// ── declared types ──", ""] + self._types + [""]
         if self._fwd:
@@ -733,7 +739,10 @@ class CodeGenCpp:
             params = ', '.join(f"{cpp_type(ft)} a{i}"
                                for i, ft in enumerate(m.fields or []))
             args = ', '.join(f"a{i}" for i in range(len(m.fields or [])))
-            for fname in (m.name, f"{n.name}_{m.name}"):
+            names = [f"{n.name}_{m.name}"]
+            if self._variant_of[m.name][0] == n.name:       # the last enum to have it
+                names.append(m.name)
+            for fname in names:
                 self._emit(f"inline {n.name} {fname}({params}) {{ "
                            f"return std::make_shared<{sname}>({args}); }}")
         # Rendering: found by ADL on the base class, which is why both live in
@@ -930,8 +939,16 @@ class CodeGenCpp:
         else:
             # By const reference: the container is shared, and copying every
             # element would be both slower and a different object.
-            self._emit(f"for (const {cpp_type(vt)}& {cppid(n.var_name)} : "
-                       f"*({self._expr(n.iterable)})) {{")
+            #
+            # The container gets a name first. `for (x : *make())` keeps the
+            # REFERENCE alive and not the shared_ptr it came from, so a loop
+            # over a call's result or a literal read freed memory.
+            self._emit("{")
+            self._indent += 1
+            it_s = (self._expr_typed(n.iterable, f"{vt}[]")
+                    if isinstance(n.iterable, ArrayLiteral) else self._expr(n.iterable))
+            self._emit(f"auto {tmp} = {it_s};")
+            self._emit(f"for (const {cpp_type(vt)}& {cppid(n.var_name)} : *{tmp}) {{")
             self._indent += 1
         self._loop_depth += 1
         for s in n.body:
@@ -939,9 +956,18 @@ class CodeGenCpp:
         self._loop_depth -= 1
         self._indent -= 1
         self._emit("}")
+        if it != 'string':
+            self._indent -= 1
+            self._emit("}")
         self.te.pop()
 
     def _break(self, n: Break):
+        # An arm is a branch of an if/else chain here, so a bare `break` would
+        # leave the LOOP around the switch: jump past the chain instead.
+        if self._switches and self._switches[-1][1] == self._loop_depth:
+            self._switches[-1][2] = True
+            self._emit(f"goto {self._switches[-1][0]};")
+            return
         if self._loop_depth == 0:
             self._err("'break' outside a loop")
         self._emit("break;")
@@ -959,6 +985,7 @@ class CodeGenCpp:
         st = self.te.infer(n.subject)
         tmp = self._next_tmp()
         self._emit(f"{cpp_type(st if st != 'unknown' else 'int')} {tmp} = {subj};")
+        self._switches.append([f"_sw{tmp}", self._loop_depth, False])
         first = True
         for case in n.cases:
             cond = ' || '.join(f"{tmp} == {self._expr(v)}" for v in case.values)
@@ -981,6 +1008,9 @@ class CodeGenCpp:
             self._emit("}")
         elif not first:
             self._emit("}")
+        label, _depth, used = self._switches.pop()
+        if used:
+            self._emit(f"{label}: ;")
 
     def _assert(self, n: Assert):
         # 12.12 — the message is evaluated ONLY on the failing path, and what a
@@ -1009,6 +1039,23 @@ class CodeGenCpp:
         self._emit("}")
 
     def _try(self, n: TryCatch):
+        if getattr(n, 'finally_body', None):
+            # C++ has no `finally`; a destructor is what runs on every way out,
+            # a `return` or a `throw` from the catch included.
+            self._emit("{")
+            self._indent += 1
+            self._emit(f"cryo::Finally {self._next_tmp()}([&]() {{")
+            self._indent += 1
+            self.te.push()
+            for s in n.finally_body:
+                self._gen(s)
+            self.te.pop()
+            self._indent -= 1
+            self._emit("});")
+            self._try(TryCatch(n.try_body, n.catch_type, n.catch_name, n.catch_body, None))
+            self._indent -= 1
+            self._emit("}")
+            return
         self._emit("try {")
         self._indent += 1
         self.te.push()
@@ -1028,18 +1075,6 @@ class CodeGenCpp:
         self.te.pop()
         self._indent -= 1
         self._emit("}")
-        if getattr(n, 'finally_body', None):
-            # C++ has no `finally`. The body is emitted after the try/catch,
-            # which is the same thing here because a Cryo catch does not
-            # rethrow and there is no early return out of a try in this subset.
-            self._emit("{")
-            self._indent += 1
-            self.te.push()
-            for s in n.finally_body:
-                self._gen(s)
-            self.te.pop()
-            self._indent -= 1
-            self._emit("}")
 
     def _index_assign(self, n: IndexAssignment):
         ot = self.te.infer(n.obj)
