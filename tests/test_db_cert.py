@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -62,6 +63,14 @@ print(r["status"] + " " + to_string(len(r["error"]) > 0));
 map<string,string> com = {"ca_pem": "ca.pem", "pfx": "c.pfx", "pfx_password": "s3nha", "timeout_ms": "4000"};
 r = http_request("POST", env("URL"), h, "corpo", com);
 print(r["status"] + " " + r["body"] + r["error"]);
+int t0 = now_ms();
+int bilhete = http_start("POST", env("URL") + "lento", h, "fundo", com);
+com["pfx"] = "outro";      // o pedido já copiou as opções
+r = http_poll(bilhete);
+bool livre = len(keys(r)) == 0 && now_ms() - t0 < 300;
+while (len(keys(r)) == 0) { sleep(20); r = http_poll(bilhete); }
+print(to_string(livre) + " " + r["body"] + r["error"]);
+try { http_poll(bilhete); print("de novo"); } catch (string e) { print("entregue uma vez"); }
 map<string,string> semca = {"pfx": "c.pfx", "pfx_password": "s3nha", "timeout_ms": "4000"};
 print(http_request("POST", env("URL"), h, "corpo", semca)["status"]);
 '''
@@ -70,6 +79,8 @@ print(http_request("POST", env("URL"), h, "corpo", semca)["status"]);
 class Echo(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers['Content-Length'])
+        if self.path == '/lento':
+            time.sleep(0.5)
         who = dict(x[0] for x in self.connection.getpeercert()['subject'])['commonName']
         body = f"{who}/{self.headers['X-Teste']}/{self.rfile.read(n).decode()}".encode()
         self.send_response(200)
@@ -119,9 +130,10 @@ def main():
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         got, raw = cryo(tmp, CERT, env={'URL': f'https://127.0.0.1:{srv.server_port}/', 'NO_PROXY': '127.0.0.1'})
         srv.shutdown()
-        check('PKCS#12 and mutual TLS', got[-6:] == [
+        check('PKCS#12 and mutual TLS', got[-8:] == [
             'EMPRESA TESTE:12345678000195', 'true', 'senha recusada', '0 true',
-            '200 EMPRESA TESTE:12345678000195/sim/corpo', '0'], raw)
+            '200 EMPRESA TESTE:12345678000195/sim/corpo',
+            'true EMPRESA TESTE:12345678000195/sim/fundo', 'entregue uma vez', '0'], raw)
         with open(p('sig.b64')) as f, open(p('sig'), 'wb') as g:
             g.write(base64.b64decode(f.read()))
         with open(p('dado'), 'w', encoding='utf-8') as f:

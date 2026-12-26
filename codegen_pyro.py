@@ -228,6 +228,8 @@ NATIVES = {
     'pfx_info':         (131, 2),
     'pfx_sign':         (132, 4),
     'http_request':     (133, 5),
+    'http_start':       (134, 5),
+    'http_poll':        (135, 1),
 }
 
 _BRIDGED_FOREIGN_LANGS = {

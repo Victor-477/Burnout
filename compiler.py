@@ -336,7 +336,7 @@ def _compile_resolved(ast, backend: str, safe: bool, abi: str,
     vm_only = missing_capabilities(ast, backend)[0] & {'db', 'cert'}
     if vm_only and backend not in ('llm', 'prompt', 'frontend'):
         what = ' and '.join(n for t, n in (('db', 'SQLite (db_*)'),
-                            ('cert', 'client certificates (pfx_*, digest_b64, http_request)'))
+                            ('cert', 'client certificates (pfx_*, digest_b64, http_request, http_start)'))
                             if t in vm_only)
         raise CodeGenError(f"{what} only exist on the Pyro VM: use --backend pyro")
     if optimize:
