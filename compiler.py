@@ -126,10 +126,25 @@ def load_sign_key(spec: str) -> bytes:
     return key
 
 
+def _dotnet_tfm() -> str:
+    """The target framework of the SDK that is installed, e.g. 'net8.0'.
+
+    An SDK cannot target a framework newer than itself, so the fixed `net10.0`
+    this used to be refused to build at all under .NET 8 — which is the current
+    LTS in most distributions.
+    """
+    try:
+        v = subprocess.run(['dotnet', '--version'], capture_output=True,
+                           text=True, timeout=60).stdout.strip()
+        return f"net{int(v.split('.')[0])}.0"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 'net10.0'
+
+
 _CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>{tfm}</TargetFramework>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <InvariantGlobalization>true</InvariantGlobalization>
@@ -168,7 +183,7 @@ def _csharp_project(cs_path: str):
     os.makedirs(proj, exist_ok=True)
     shutil.copyfile(cs_path, os.path.join(proj, 'Program.cs'))
     with open(os.path.join(proj, 'app.csproj'), 'w', encoding='utf-8') as f:
-        f.write(_CSPROJ)
+        f.write(_CSPROJ.replace('{tfm}', _dotnet_tfm()))
     return proj
 
 

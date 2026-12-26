@@ -1197,6 +1197,8 @@ class CodeGenPython:
         self._fn_locals: Set[str] = set()
         self._in_try_fn = False
         self._cur_fn_ret: Optional[str] = None
+        # innermost last: None for a loop, [flag, continue, break] for a switch
+        self._break_ctx: List[Optional[list]] = []
         self._var_types: Dict[str, str] = {}
         self._struct_field_types: Dict[str, List[Tuple[str, str]]] = {}
 
@@ -1394,7 +1396,75 @@ class CodeGenPython:
         self._emit(f"    {t} = {t}.get('val0')")
         return t
 
-    def _gen_stmt(self, n: Node):
+    def _gen_stmt(self, n):
+        if isinstance(n, (While, DoWhile, For, ForEach)):
+            self._break_ctx.append(None)
+            self._gen_stmt_raw(n)
+            self._break_ctx.pop()
+        else:
+            self._gen_stmt_raw(n)
+
+    def _gen_switch_chain(self, n: Switch):
+        subj = self._fresh('_sw')
+        self._emit(f"{subj} = {self._expr(n.subject)}")
+        first = True
+        for c in n.cases:
+            conds = ' or '.join(f"_cryo_eq({subj}, {self._expr(v)})" for v in c.values)
+            kw = 'if' if first else 'elif'
+            first = False
+            self._emit(f"{kw} {conds}:")
+            self._indent += 1
+            if not c.body:
+                self._emit("pass")
+            else:
+                for s in c.body:
+                    self._gen_stmt(s)
+            self._indent -= 1
+        if n.default_body is not None:
+            if first:
+                for s in n.default_body:
+                    self._gen_stmt(s)
+            else:
+                self._emit("else:")
+                self._indent += 1
+                if not n.default_body:
+                    self._emit("pass")
+                else:
+                    for s in n.default_body:
+                        self._gen_stmt(s)
+                self._indent -= 1
+        return
+
+    def _gen_switch(self, n: Switch):
+        """An if/elif chain, inside a loop that runs once so `break` leaves it.
+
+        Python has no switch: a bare `break` in a case was a SyntaxError
+        outside a loop, and inside one it ended the LOOP. `continue` means the
+        loop around the switch, so it is a flag plus a break, tested after.
+        """
+        body_at = len(self._out)
+        ctx = [self._fresh('_cont'), False, False]     # flag, continue used, break used
+        self._break_ctx.append(ctx)
+        self._gen_switch_chain(n)
+        self._break_ctx.pop()
+        flag, cont_used, break_used = ctx
+        if not (cont_used or break_used):
+            return
+        pad = '    ' * self._indent
+        chain = ['    ' + ln.replace('\n', '\n    ') if ln else ln for ln in self._out[body_at:]]
+        del self._out[body_at:]
+        if cont_used:
+            self._emit(f"{flag} = False")
+        self._emit("while True:")
+        self._out.extend(chain)
+        self._out.append(pad + '    break')
+        if cont_used:
+            self._emit(f"if {flag}:")
+            self._indent += 1
+            self._gen_stmt_raw(Continue())
+            self._indent -= 1
+
+    def _gen_stmt_raw(self, n: Node):
         if isinstance(n, (StructDecl, EnumDecl, Import, ModuleImport, Library, PermissionsDecl)):
             return
         if isinstance(n, VarDecl):
@@ -1534,10 +1604,18 @@ class CodeGenPython:
             self._safe_stack.pop()
             return
         if isinstance(n, Break):
+            if self._break_ctx and self._break_ctx[-1] is not None:
+                self._break_ctx[-1][2] = True
             self._emit("break")
             return
         if isinstance(n, Continue):
-            self._emit("continue")
+            ctx = self._break_ctx[-1] if self._break_ctx else None
+            if ctx is not None:
+                ctx[1] = True
+                self._emit(f"{ctx[0]} = True")
+                self._emit("break")
+            else:
+                self._emit("continue")
             return
         if isinstance(n, Assert):
             cond = self._expr(n.condition)
@@ -1574,34 +1652,7 @@ class CodeGenPython:
                 self._indent -= 1
             return
         if isinstance(n, Switch):
-            subj = self._fresh('_sw')
-            self._emit(f"{subj} = {self._expr(n.subject)}")
-            first = True
-            for c in n.cases:
-                conds = ' or '.join(f"_cryo_eq({subj}, {self._expr(v)})" for v in c.values)
-                kw = 'if' if first else 'elif'
-                first = False
-                self._emit(f"{kw} {conds}:")
-                self._indent += 1
-                if not c.body:
-                    self._emit("pass")
-                else:
-                    for s in c.body:
-                        self._gen_stmt(s)
-                self._indent -= 1
-            if n.default_body is not None:
-                if first:
-                    for s in n.default_body:
-                        self._gen_stmt(s)
-                else:
-                    self._emit("else:")
-                    self._indent += 1
-                    if not n.default_body:
-                        self._emit("pass")
-                    else:
-                        for s in n.default_body:
-                            self._gen_stmt(s)
-                    self._indent -= 1
+            self._gen_switch(n)
             return
         if isinstance(n, MatchStatement):
             subj = self._fresh('_m')
@@ -1859,7 +1910,9 @@ class CodeGenPython:
         if name == 'gcd': return f"_cryo_gcd({A(0)}, {A(1)})"
         if name == 'hypot': return f"_math.hypot(float({A(0)}), float({A(1)}))"
         if name == 'has': return f"({A(1)} in {A(0)})"
-        if name == 'keys': return f"list({A(0)}.keys())"
+        # Sorted by text, as on every other engine: a dict iterates in insertion
+        # order, so keys({"b":1,"a":2}) was b,a here and a,b everywhere else.
+        if name == 'keys': return f"sorted({A(0)}.keys(), key=_cryo_str)"
         if name == 'remove': return f"{A(0)}.pop({A(1)}, None)"
         if name == 'sort': return f"_cryo_sort({A(0)})"
         if name == 'reverse': return f"list(reversed({A(0)}))"

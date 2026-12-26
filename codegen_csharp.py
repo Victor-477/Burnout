@@ -342,6 +342,7 @@ class CodeGenCSharp:
         self._safe_default = safe
         self._safe_stack: List[bool] = []
         self._loop_depth = 0
+        self._switches: List[list] = []   # [loop depth, label, label used]
         self._tmp = 0
         self._imported_langs: Set[str] = set()
         self._plain_enum_member: Dict[str, str] = {}
@@ -672,6 +673,13 @@ class CodeGenCSharp:
         self.te.pop()
 
     def _break(self, n: Break):
+        # Directly inside a switch, `break` leaves the switch. The switch is an
+        # if/else chain here, so a bare `break` would have left the loop around
+        # it, or been refused when there was none.
+        if self._switches and self._switches[-1][0] == self._loop_depth:
+            self._switches[-1][2] = True
+            self._emit(f"goto {self._switches[-1][1]};")
+            return
         if self._loop_depth == 0:
             self._err("'break' outside a loop")
         self._emit("break;")
@@ -686,6 +694,7 @@ class CodeGenCSharp:
         st = self.te.infer(n.subject)
         tmp = self._next_tmp()
         self._emit(f"{cs_type(st if st != 'unknown' else 'int')} {tmp} = {subj};")
+        self._switches.append([self._loop_depth, f"{tmp}_end", False])
         first = True
         for case in n.cases:
             # Cryo has no fall-through, so each arm is an if/else — a C#
@@ -715,6 +724,9 @@ class CodeGenCSharp:
             self._emit("}")
         elif not first:
             self._emit("}")
+        _depth, label, used = self._switches.pop()
+        if used:
+            self._emit(f"{label}: ;")
 
     def _assert(self, n: Assert):
         # 12.12 — the message is evaluated ONLY on the failing path, and the
@@ -956,7 +968,14 @@ class CodeGenCSharp:
                     f"{{ {parts} }}")
 
         if isinstance(node, StructInit):
-            fields = ', '.join(f"{csid(k)} = {self._expr(v)}"
+            # A literal takes its field's declared type: `names: []` is a
+            # List<string>, and through plain _expr it was a List<object>.
+            def _field(k, v):
+                ft = self.te.struct_field(node.struct_name, k)
+                if isinstance(v, (ArrayLiteral, MapLiteral)) and ft != 'unknown':
+                    return self._expr_typed(v, ft)
+                return self._expr(v)
+            fields = ', '.join(f"{csid(k)} = {_field(k, v)}"
                                for k, v in node.fields)
             return f"new {node.struct_name} {{ {fields} }}"
 
@@ -1035,6 +1054,10 @@ class CodeGenCSharp:
         if op in ('==', '!=') and lt == 'string' and rt == 'string':
             eq = "string.Equals(" + l + ", " + r + ", StringComparison.Ordinal)"
             return eq if op == '==' else f"(!{eq})"
+        # C# has no `<` on strings; ordinal, so the host's culture cannot
+        # reorder what every other engine compares by content.
+        if op in ('<', '>', '<=', '>=') and (lt == 'string' or rt == 'string'):
+            return f"(string.CompareOrdinal({l}, {r}) {op} 0)"
 
         return f"({l} {op} {r})"
 

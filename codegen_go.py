@@ -2043,7 +2043,7 @@ class CodeGenGo:
                   '\tif runtime.GOOS == "windows" {',
                   '\t\tc = exec.Command("cmd", "/c", command)',
                   "\t} else {",
-                  '\t\tc = exec.Command("sh", "-c", command)',
+                  '\t\tc = exec.Command("/bin/sh", "-c", command)',
                   "\t}",
                   "\tout, _ := c.CombinedOutput()",
                   "\treturn string(out)", "}", ""]
@@ -3924,5 +3924,7 @@ class CodeGenGo:
     @staticmethod
     def _go_string(s: str) -> str:
         esc = (s.replace('\\', '\\\\').replace('"', '\\"')
-                .replace('\n', '\\n').replace('\t', '\\t').replace('\r', '\\r'))
+                .replace('\n', '\\n').replace('\t', '\\t').replace('\r', '\\r')
+                # Go rejects a BOM anywhere but the first byte of the file
+                .replace('\ufeff', '\\ufeff'))
         return f'"{esc}"'

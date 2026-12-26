@@ -39,7 +39,7 @@ def run_be(tmp, name, src, be, extra=()):
     )
     if c.returncode != 0:
         return c.returncode, c.stdout.strip(), c.stderr.strip()
-    cmd = [str(ROOT / "build" / "pyrovm.exe"), str(art)] if be == "pyro" else ["node", str(art)]
+    cmd = [str(ROOT / "build" / ("pyrovm.exe" if sys.platform == "win32" else "pyrovm")), str(art)] if be == "pyro" else ["node", str(art)]
     r = subprocess.run(cmd, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=30, env=env)
     return r.returncode, r.stdout.replace("\r\n", "\n").strip(), r.stderr.replace("\r\n", "\n").strip()

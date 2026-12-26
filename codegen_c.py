@@ -1095,6 +1095,10 @@ class CodeGenC:
             return f"cryo_str_eq({l}, {r})"
         if node.op == '!=' and (lt == 'string' or rt == 'string'):
             return f"(!cryo_str_eq({l}, {r}))"
+        # Order by content. Emitted as `l < r` this compared two POINTERS: it
+        # built with a warning and answered whatever the linker's layout said.
+        if node.op in ('<', '>', '<=', '>=') and (lt == 'string' or rt == 'string'):
+            return f"(strcmp({l}, {r}) {node.op} 0)"
 
         # ── Bitwise operators (integers only) ──
         if node.op in ('&', '|', '^', '<<', '>>'):

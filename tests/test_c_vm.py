@@ -150,6 +150,14 @@ def test_parity():
         except OSError:
             pass
             
+        # Phase 18 — foreign blocks (`>node(…)`) run only on the Go and C# VMs.
+        # The C VM refuses them by design, so this is a documented gap, decided
+        # by the refusal itself rather than by filename.
+        if "polyglot_exec() requires the Go/C# Pyro VM" in cvm_err:
+            print(f"Skipping {filename} (foreign block: the C VM refuses polyglot_exec)")
+            skipped += 1
+            continue
+
         # Compare outputs
         # The 'go run' output may include some warnings or go-compiling messages, so
         # we must filter them or ensure stderr is clean.
