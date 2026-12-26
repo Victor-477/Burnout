@@ -113,7 +113,7 @@ def build_vms(verbose=True):
     # live beside main.go, and naming only main.go stopped compiling
     r = subprocess.run(['go', 'build', '-o', GO_VM]
                        + sorted(glob.glob(os.path.join(VMDIR, '*.go'))),
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, cwd=VMDIR)
     go_ok = r.returncode == 0
     if verbose:
         print("ok" if go_ok else "FAILED\n" + r.stderr[-400:])

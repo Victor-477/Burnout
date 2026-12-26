@@ -325,15 +325,9 @@ def cross_vm(target, cache_dir=None, strip=True, verbose=False):
         return vm
     if verbose:
         print(f"  VM {target.name}: go build ({len(srcs)} sources)")
-    # The .go files by name, not the package: Pyro/vm also holds the C VM, and
-    # `go build .` refuses with "C source files not allowed".
-    cmd = [_go(), 'build', '-trimpath']
-    if strip:
-        cmd += ['-ldflags', '-s -w']
-    cmd += ['-o', os.path.abspath(vm)] + [os.path.basename(s) for s in srcs]
-    r = subprocess.run(cmd, cwd=vm_dir, env=_go_env(target),
-                       capture_output=True, text=True,
-                       encoding='utf-8', errors='replace')
+    import vmbuild
+    flags = ['-trimpath'] + (['-ldflags', '-s -w'] if strip else [])
+    r = vmbuild.build(_go(), srcs, os.path.abspath(vm), vm_dir, flags, _go_env(target))
     if r.returncode != 0:
         raise BuildError(f"could not build the Pyro VM for {target.name}:\n"
                          f"{(r.stderr or '').strip()}")
