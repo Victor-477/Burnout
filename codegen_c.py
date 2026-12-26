@@ -1095,6 +1095,10 @@ class CodeGenC:
             return f"cryo_str_eq({l}, {r})"
         if node.op == '!=' and (lt == 'string' or rt == 'string'):
             return f"(!cryo_str_eq({l}, {r}))"
+        # Order by content. Emitted as `l < r` this compared two POINTERS: it
+        # built with a warning and answered whatever the linker's layout said.
+        if node.op in ('<', '>', '<=', '>=') and (lt == 'string' or rt == 'string'):
+            return f"(strcmp({l}, {r}) {node.op} 0)"
 
         # ── Bitwise operators (integers only) ──
         if node.op in ('&', '|', '^', '<<', '>>'):
@@ -1313,7 +1317,9 @@ class CodeGenC:
             return f"cryo_write_file({self._expr(args[0])}, {self._expr(args[1])})"
         if callee == 'append_file' and len(args) == 2:
             return f"cryo_append_file({self._expr(args[0])}, {self._expr(args[1])})"
-        if callee in ('sha256', 'hmac_sha256', 'random_token'):
+        if callee in ('sha256', 'hmac_sha256', 'random_token',
+                      'sha512', 'pbkdf2_sha256', 'aes_gcm_encrypt',
+                      'aes_gcm_decrypt', 'base64url_encode', 'base64url_decode'):
             raise CodeGenError(
                 f"crypto builtin `{callee}()` is not yet implemented in the C backend; "
                 f"use --backend pyro, --backend go, --backend node, or --backend python."

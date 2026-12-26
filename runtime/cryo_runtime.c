@@ -1,6 +1,14 @@
 /* ============================================================
    Cryo Language — C Runtime Implementation  (v0.3)
    ============================================================ */
+
+/* Before ANY header: under -std=c11 glibc hides popen/pclose, so popen was
+   implicitly declared as returning int and its FILE* was cut to 32 bits — the
+   first exec() on 64-bit Linux used a garbage pointer. */
+#if !defined(_WIN32) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE
+#endif
+
 #include "cryo_runtime.h"
 #include <ctype.h>
 #include <errno.h>

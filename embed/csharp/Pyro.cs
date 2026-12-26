@@ -92,12 +92,15 @@ public class PyroVM {
         try {
             File.WriteAllBytes(tempPath, bytecode);
             string projectRoot = FindProjectRoot();
-            string vmExe = Path.Combine(projectRoot, "build", "pyrovm_cs.exe");
+            // `.exe` only on Windows: with the suffix fixed, no VM was ever found
+            // on Linux or macOS and Eval failed with "No such file".
+            string exe = OperatingSystem.IsWindows() ? ".exe" : "";
+            string vmExe = Path.Combine(projectRoot, "build", "pyrovm_cs" + exe);
             if (!File.Exists(vmExe)) {
-                vmExe = Path.Combine(projectRoot, "build", "pyrovm_cpp.exe");
+                vmExe = Path.Combine(projectRoot, "build", "pyrovm_cpp" + exe);
             }
             if (!File.Exists(vmExe)) {
-                vmExe = Path.Combine(projectRoot, "build", "pyrovm.exe");
+                vmExe = Path.Combine(projectRoot, "build", "pyrovm" + exe);
             }
 
             var psi = new ProcessStartInfo {

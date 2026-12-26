@@ -212,6 +212,13 @@ NATIVES = {
     'surf_blit':        (117, 4),
     'surf_save_bmp':    (118, 2),
     'surf_free':        (119, 1),
+    # ── Phase 26: production cryptography (SHA-512, PBKDF2, AES-256-GCM AEAD, Base64URL) ──
+    'sha512':           (120, 1),
+    'pbkdf2_sha256':    (121, 4),
+    'aes_gcm_encrypt':  (122, 3),
+    'aes_gcm_decrypt':  (123, 3),
+    'base64url_encode': (124, 1),
+    'base64url_decode': (125, 1),
 }
 
 _BRIDGED_FOREIGN_LANGS = {
@@ -1028,7 +1035,11 @@ class CodeGenPyro:
 
     def _switch(self, n: Switch):
         l_end = self._label()
-        self._loop_stack.append((l_end, l_end))
+        # `break` leaves the switch; `continue` belongs to the enclosing loop.
+        # Both used to go to l_end, so a continue inside a case ran the rest of
+        # the loop body — silently, and only on this backend.
+        outer = self._loop_stack[-1][1] if self._loop_stack else None
+        self._loop_stack.append((l_end, outer))
         subj_slot = self._slot(f"__sw{self._nlabels}")
         self._expr(n.subject)
         self._emit(OP_STORE, subj_slot)
@@ -1089,7 +1100,7 @@ class CodeGenPyro:
         self._emit(OP_JMP, self._loop_stack[-1][0])
 
     def _continue(self):
-        if not self._loop_stack:
+        if not self._loop_stack or self._loop_stack[-1][1] is None:
             raise CodeGenPyroError("'continue' out of loop")
         self._emit(OP_JMP, self._loop_stack[-1][1])
 

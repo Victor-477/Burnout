@@ -362,6 +362,7 @@ class CodeGenCpp:
         self._safe_default = safe
         self._safe_stack: List[bool] = []
         self._loop_depth = 0
+        self._switches: List[list] = []   # [loop depth, label, label used]
         self._tmp = 0
         self._imported_langs: Set[str] = set()
         self._plain_enum_member: Dict[str, str] = {}
@@ -924,14 +925,22 @@ class CodeGenCpp:
             # A Cryo string iterates by CHARACTER as a one-character string;
             # C++ would hand back a char, which prints as a number through
             # ostream in some contexts and is a different type everywhere.
-            self._emit(f"for (char {tmp} : {self._expr(n.iterable)}) {{")
+            # And by character, not by byte: "ação" has four, as everywhere else.
+            self._emit("{")
             self._indent += 1
-            self._emit(f"std::string {cppid(n.var_name)} = std::string(1, {tmp});")
+            self._emit(f"auto {tmp} = cryo::split({self._expr(n.iterable)}, std::string());")
+            self._emit(f"for (const std::string& {cppid(n.var_name)} : *{tmp}) {{")
+            self._indent += 1
         else:
             # By const reference: the container is shared, and copying every
             # element would be both slower and a different object.
-            self._emit(f"for (const {cpp_type(vt)}& {cppid(n.var_name)} : "
-                       f"*({self._expr(n.iterable)})) {{")
+            # Held in a named variable first: a range-for over `*f()` keeps the
+            # vector but destroys the shared_ptr that owns it before the first
+            # iteration, so `for (x in split(s, ","))` read freed memory.
+            self._emit("{")
+            self._indent += 1
+            self._emit(f"auto {tmp} = {self._expr(n.iterable)};")
+            self._emit(f"for (const {cpp_type(vt)}& {cppid(n.var_name)} : *{tmp}) {{")
             self._indent += 1
         self._loop_depth += 1
         for s in n.body:
@@ -939,9 +948,18 @@ class CodeGenCpp:
         self._loop_depth -= 1
         self._indent -= 1
         self._emit("}")
+        self._indent -= 1
+        self._emit("}")
         self.te.pop()
 
     def _break(self, n: Break):
+        # Directly inside a switch, `break` leaves the switch. The switch is an
+        # if/else chain here, so a bare `break` would have left the loop around
+        # it, or been refused when there was none.
+        if self._switches and self._switches[-1][0] == self._loop_depth:
+            self._switches[-1][2] = True
+            self._emit(f"goto {self._switches[-1][1]};")
+            return
         if self._loop_depth == 0:
             self._err("'break' outside a loop")
         self._emit("break;")
@@ -959,6 +977,7 @@ class CodeGenCpp:
         st = self.te.infer(n.subject)
         tmp = self._next_tmp()
         self._emit(f"{cpp_type(st if st != 'unknown' else 'int')} {tmp} = {subj};")
+        self._switches.append([self._loop_depth, f"{tmp}_end", False])
         first = True
         for case in n.cases:
             cond = ' || '.join(f"{tmp} == {self._expr(v)}" for v in case.values)
@@ -981,6 +1000,9 @@ class CodeGenCpp:
             self._emit("}")
         elif not first:
             self._emit("}")
+        _depth, label, used = self._switches.pop()
+        if used:
+            self._emit(f"{label}: ;")
 
     def _assert(self, n: Assert):
         # 12.12 — the message is evaluated ONLY on the failing path, and what a
