@@ -341,8 +341,8 @@ class CodeGenCSharp:
         self._cur: List[str] = self._main
         self._safe_default = safe
         self._safe_stack: List[bool] = []
+        self._switches: List[list] = []   # [label, loop depth, used]
         self._loop_depth = 0
-        self._switches: List[list] = []   # [loop depth, label, label used]
         self._tmp = 0
         self._imported_langs: Set[str] = set()
         self._plain_enum_member: Dict[str, str] = {}
@@ -673,12 +673,11 @@ class CodeGenCSharp:
         self.te.pop()
 
     def _break(self, n: Break):
-        # Directly inside a switch, `break` leaves the switch. The switch is an
-        # if/else chain here, so a bare `break` would have left the loop around
-        # it, or been refused when there was none.
-        if self._switches and self._switches[-1][0] == self._loop_depth:
+        # An arm is a branch of an if/else chain here, so a bare `break` would
+        # leave the LOOP around the switch: jump past the chain instead.
+        if self._switches and self._switches[-1][1] == self._loop_depth:
             self._switches[-1][2] = True
-            self._emit(f"goto {self._switches[-1][1]};")
+            self._emit(f"goto {self._switches[-1][0]};")
             return
         if self._loop_depth == 0:
             self._err("'break' outside a loop")
@@ -694,7 +693,7 @@ class CodeGenCSharp:
         st = self.te.infer(n.subject)
         tmp = self._next_tmp()
         self._emit(f"{cs_type(st if st != 'unknown' else 'int')} {tmp} = {subj};")
-        self._switches.append([self._loop_depth, f"{tmp}_end", False])
+        self._switches.append([f"_sw{tmp}", self._loop_depth, False])
         first = True
         for case in n.cases:
             # Cryo has no fall-through, so each arm is an if/else — a C#
@@ -724,7 +723,7 @@ class CodeGenCSharp:
             self._emit("}")
         elif not first:
             self._emit("}")
-        _depth, label, used = self._switches.pop()
+        label, _depth, used = self._switches.pop()
         if used:
             self._emit(f"{label}: ;")
 

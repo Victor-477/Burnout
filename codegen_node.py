@@ -12,9 +12,10 @@
 #  here — use --backend go. The generator emits a clear error in these cases.
 # ============================================================
 import json
-from typing import List, Set
+from typing import Dict, List, Set
 
 from ast_nodes import *
+from control import LEVELS, LabelledLevels
 from foreign import collect_imports, resolve_library_lang
 
 
@@ -158,7 +159,7 @@ class _Types:
         return self.infer(node).endswith('[]')
 
 
-class CodeGenNode:
+class CodeGenNode(LabelledLevels):
     def __init__(self, safe: bool = True, sandbox: bool = False):
         self.safe = safe
         # Phase 7 — the runtime sandbox reaches node too. It used to be
@@ -178,6 +179,7 @@ class CodeGenNode:
         self._ntmp = 0                 # fresh temporaries ('?' propagation)
         self._imported_langs: Set[str] = set()
         self._zero_arg_enums: Set[str] = set()
+        self._member_enum: Dict[str, str] = {}      # member, both spellings -> enum
         self._struct_field_types: Dict[str, List[Tuple[str, str]]] = {}
 
     # ── util ────────────────────────────────────────────────
@@ -196,6 +198,8 @@ class CodeGenNode:
                 self._t.structs[n.name] = {f.name: f.field_type for f in n.fields}
             elif isinstance(n, EnumDecl):
                 self._t.enums.add(n.name)
+                for m in n.members:
+                    self._member_enum[m.name] = self._member_enum[f"{n.name}_{m.name}"] = n.name
                 has_data = any(len(m.fields) > 0 for m in n.members)
                 if has_data:
                     for m in n.members:
@@ -252,13 +256,17 @@ class CodeGenNode:
                 # which is why a compile-only check reported it as supported.
                 # The data-carrying branch below already emits both names;
                 # this branch simply did not.
-                self._emit(f"const {jsid(m.name)} = {n.name}_{m.name};")
+                # Unless another enum has the name: `const` twice is an error,
+                # and the front-end has spelled the shared one out.
+                if self._member_enum[m.name] == n.name:
+                    self._emit(f"const {jsid(m.name)} = {n.name}_{m.name};")
         else:
             for m in n.members:
                 params = ', '.join(f"val{idx}" for idx in range(len(m.fields)))
                 args_object = ', '.join(f"val{idx}" for idx in range(len(m.fields)))
                 comma = ", " if args_object else ""
-                self._emit(f"const {jsid(m.name)} = ({params}) => ({{ tag: \"{m.name}\"{comma}{args_object} }});")
+                if self._member_enum[m.name] == n.name:
+                    self._emit(f"const {jsid(m.name)} = ({params}) => ({{ tag: \"{m.name}\"{comma}{args_object} }});")
                 self._emit(f"const {n.name}_{jsid(m.name)} = ({params}) => ({{ tag: \"{m.name}\"{comma}{args_object} }});")
 
     def _assemble(self) -> str:
@@ -570,7 +578,7 @@ class CodeGenNode:
                 '  if (base === "string") { if (typeof val !== "string") fail(); return val; }',
                 '  if (base === "bool") { if (typeof val !== "boolean") fail(); return val; }',
                 '  if (base.endsWith("[]")) { if (!Array.isArray(val)) fail(); const et = base.slice(0, -2); for (let i = 0; i < val.length; i++) val[i] = cryoJSONCheck(val[i], et, et, structs, null); return val; }',
-                '  if (base.startsWith("map<") && base.endsWith(">")) { if (typeof val !== "object" || Array.isArray(val)) fail(); return val; }',
+                '  if (base.startsWith("map<") && base.endsWith(">")) { if (typeof val !== "object" || Array.isArray(val)) fail(); const vt = base.slice(base.indexOf(",") + 1, -1).trim(); const vb = vt.replace("?", ""); for (const k of Object.keys(val)) { if (vb === "number") { if (typeof val[k] === "bigint") val[k] = Number(val[k]); } else if (vb !== "int" && vb !== "string" && vb !== "bool") val[k] = cryoJSONCheck(val[k], vt, vt, structs, null); } return val; }',
                 '  if (Object.prototype.hasOwnProperty.call(structs, base)) {',
                 '    if (typeof val !== "object" || Array.isArray(val)) fail();',
                 '    for (const [fn, ft] of structs[base]) {',
@@ -833,6 +841,12 @@ class CodeGenNode:
         return f"{tmp}.val0"
 
     def _stmt(self, n: Node):
+        if isinstance(n, LEVELS):
+            self._level(n, self._stmt_one)
+        else:
+            self._stmt_one(n)
+
+    def _stmt_one(self, n: Node):
         if isinstance(n, VarDecl):
             if isinstance(n.value, TryExpr):
                 okv = self._node_try(n.value.operand)
@@ -901,7 +915,7 @@ class CodeGenNode:
         elif isinstance(n, MatchStatement):
             self._match(n)
         elif isinstance(n, Break):
-            self._emit("break;")
+            self._emit((self._break_text() or "break") + ";")
         elif isinstance(n, Continue):
             self._emit("continue;")
         elif isinstance(n, TryCatch):
@@ -978,7 +992,10 @@ class CodeGenNode:
         self._emit("}")
 
     def _match(self, n: MatchStatement):
-        subj_var = f"__match_subj_{n.line}"
+        # A line may hold two matches; a second `const` of the same name in the
+        # same block is a syntax error.
+        self._ntmp += 1
+        subj_var = f"__match_subj_{n.line}_{self._ntmp}"
         self._emit(f"const {subj_var} = {self._expr(n.subject)};")
         self._emit(f"switch ({subj_var} && {subj_var}.tag) {{")
         self._indent += 1
@@ -990,7 +1007,7 @@ class CodeGenNode:
                 self._indent -= 1
                 self._emit("}")
                 continue
-            short_name = case.pattern_name.split('_')[-1]
+            short_name = variant_tag(case.pattern_name, self._member_enum.get(case.pattern_name))
             self._emit(f"case \"{short_name}\": {{")
             self._indent += 1
             for idx, var_name in enumerate(case.pattern_vars):
@@ -1170,9 +1187,9 @@ class CodeGenNode:
 
     def _lambda(self, n: Lambda) -> str:
         params = ', '.join(jsid(pn) for _pt, pn in n.params)
-        prev_cur = self._cur
+        prev_cur, prev_levels = self._cur, self._levels
         buf: List[str] = []
-        self._cur = buf
+        self._cur, self._levels = buf, ()
         self._t.push()
         for pt, pn in n.params:
             self._t.set(pn, pt)
@@ -1180,7 +1197,7 @@ class CodeGenNode:
         self._block(n.body)
         self._indent -= 1
         self._t.pop()
-        self._cur = prev_cur
+        self._cur, self._levels = prev_cur, prev_levels
         body = '\n'.join(buf)
         ind = '  ' * self._indent
         return f"(({params}) => {{\n{body}\n{ind}}})"

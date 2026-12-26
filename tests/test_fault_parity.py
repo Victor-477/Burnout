@@ -42,7 +42,7 @@ def run_artifact(tmp, name, src, backend, extra_flags=()):
     if c.returncode != 0:
         return c.returncode, c.stdout.strip(), c.stderr.strip()
     if backend == "pyro":
-        cmd = [str(ROOT / "build" / ("pyrovm.exe" if sys.platform == "win32" else "pyrovm")), str(art)]
+        cmd = [str(ROOT / "build" / ("pyrovm.exe" if os.name == "nt" else "pyrovm")), str(art)]
     elif backend == "go":
         exe = Path(tmp) / f"{name}_{backend}.exe"
         b = subprocess.run(["go", "build", "-o", str(exe), str(art)],
