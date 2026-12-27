@@ -179,6 +179,7 @@ python Burnout/tests/test_c_vm.py
 
 # Verify compiler self-hosting stages, and the bootstrap fixed point
 python Burnout/tests/test_selfhost.py
+python Burnout/tests/test_selfhost_types.py
 python Burnout/tests/test_bootstrap.py
 
 # Verify the AOT native route, the unified CLI, WASM, and the full-stack demo

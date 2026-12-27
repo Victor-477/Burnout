@@ -42,6 +42,7 @@ REFUSED = [
     ('statements in an `if` value', 'int x = if (true) { print(1); 1 } else { 2 };', ['single expression']),
     ('fields_of something else', 'print(fields_of(3));', ['struct']),
     ('members_of an enum with data', 'print(members_of(Res));', ["'Res'"]),
+    ('a try whose catch only goes on', 'fn f() -> int ={ try { return 1; } catch (string e) { } }', ["'f'"]),
     ('an alias of itself', 'type A = B; type B = A; A x = 1;', ['A', 'B', 'itself']),
 ]
 
@@ -56,6 +57,10 @@ ACCEPTED = [
     ('any takes anything', 'any a = 1; a = "b"; print(a);'),
     ('an empty literal fits', 'int[] a = []; map<string, Op> m = {}; print(len(a));'),
     ('a field left out has its zero', 'Op o = Op { id: 1 }; print(o.nome);'),
+    ('a check at module level narrows what follows', 'int? x = talvez(1); if (x == null) { throw("x"); } int y = x; print(y);'),
+    ('a value just given is not null', 'int? x = 10; int y = x; print(y);'),
+    ('a compound assignment after a null check', 'int? x = talvez(1); if (x != null) { x += 1; print(x); }'),
+    ('an empty case goes on into the next', 'fn f(int x) -> int ={ switch (x) { case 1: case 2: return 1; default: return 2; } } print(f(1));'),
     ('`type` is still a name', 'string type = "a"; print(type);'),
 ]
 

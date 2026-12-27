@@ -7,7 +7,8 @@
 #    1. parser.cryo gives the tree the reference parser gives;
 #    2. programs compiled by the self-hosted compiler print what the reference's
 #       print, the ones of test_language_wave.py among them;
-#    3. what the syntax does not allow is refused, with the reference's words;
+#    3. what the language does not allow is refused, with the reference's words
+#       (test_selfhost_types.py goes through the type rules);
 #    4. what this compiler cannot do yet is REFUSED, never built into a
 #       different program.
 # ============================================================
@@ -212,14 +213,6 @@ try { C[] d = json_decode("[{}]") as C[]; print("leu"); } catch (string e) { pri
 """),
 ]
 
-# The syntax is refused here too; the type rules need the checker, which is
-# still only in the reference.
-SYNTAX = {'an unknown field in a literal', 'a field given twice', 'an unknown parameter name',
-          'a parameter given twice', 'a missing argument', 'names on a builtin',
-          'positional after named', 'a spread of another struct', 'an unknown label',
-          'an `if` value without else', 'statements in an `if` value', 'fields_of something else',
-          'members_of an enum with data', 'an alias of itself'}
-
 MORE_REFUSED = [
     ('var without a value', 'var x;', 'needs an initial value'),
     ('a label used twice', 'a: while (true) { a: while (true) { break; } }', "label 'a' is already used"),
@@ -348,9 +341,8 @@ try:
         n += len(RUN)
 
         print("\n-- refused")
-        cases = [(l, DECL + s, needles) for l, s, needles in REFUSED if l in SYNTAX]
+        cases = [(l, DECL + s, needles) for l, s, needles in REFUSED]
         cases += [(l, s, (needle,)) for l, s, needle in MORE_REFUSED]
-        check("every syntax case is in the corpus", len(cases) == len(SYNTAX) + len(MORE_REFUSED))
         for (label, _s, needles), (ok, _o, err) in zip(
                 cases, pool.map(selfhosted, ((n + i, c[1]) for i, c in enumerate(cases)))):
             check(label, not ok and all(x in err for x in needles), err[-300:])
