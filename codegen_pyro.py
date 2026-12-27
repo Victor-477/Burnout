@@ -219,6 +219,17 @@ NATIVES = {
     'aes_gcm_decrypt':  (123, 3),
     'base64url_encode': (124, 1),
     'base64url_decode': (125, 1),
+    # ── SQLite, client certificates and HTTPS with options (Go VM only) ──
+    'db_open':          (126, 1),
+    'db_exec':          (127, 3),
+    'db_query':         (128, 3),
+    'db_close':         (129, 1),
+    'digest_b64':       (130, 2),
+    'pfx_info':         (131, 2),
+    'pfx_sign':         (132, 4),
+    'http_request':     (133, 5),
+    'http_start':       (134, 5),
+    'http_poll':        (135, 1),
 }
 
 _BRIDGED_FOREIGN_LANGS = {
