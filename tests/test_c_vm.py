@@ -50,7 +50,8 @@ def compile_c_vm():
     # all of them: 11.25 put the debugger and profiler in their own .go files
     go_build = ["go", "build", "-o", GO_VM] + sorted(
         glob.glob(os.path.join(_root, "Pyro", "vm", "*.go")))
-    res_go = subprocess.run(go_build, capture_output=True, text=True)
+    res_go = subprocess.run(go_build, capture_output=True, text=True,
+                            cwd=os.path.join(_root, "Pyro", "vm"))    # where go.mod is
     if res_go.returncode != 0:
         print("Go VM compilation error:")
         print(res_go.stderr)

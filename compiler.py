@@ -333,6 +333,12 @@ def _compile_resolved(ast, backend: str, safe: bool, abi: str,
     semantic_check(ast, source, path)   # variable/function/arity/break —
                           # so an error names what was written
     verify_foreign(ast)   # foreign blocks/libraries require `import >Lang<`
+    vm_only = missing_capabilities(ast, backend)[0] & {'db', 'cert'}
+    if vm_only and backend not in ('llm', 'prompt', 'frontend'):
+        what = ' and '.join(n for t, n in (('db', 'SQLite (db_*)'),
+                            ('cert', 'client certificates (pfx_*, digest_b64, http_request, http_start)'))
+                            if t in vm_only)
+        raise CodeGenError(f"{what} only exist on the Pyro VM: use --backend pyro")
     if optimize:
         # 11.21 / Phase 16 A4 / Phase 25 — adaptive pass scheduling driven by
         # deterministic AST workload analysis and compilation profile.
@@ -420,12 +426,8 @@ def _run_pyro(pyro_path: str, compiler_dir: str, run: bool, verbose: bool):
         if need:
             if verbose:
                 print(f"→ Compiling Pyro VM: go build -o {pyrovm}  (in {vm_dir})")
-            # Name the .go files, NOT the package ('.'): pyro/vm also holds the
-            # C VM (main.c, pyro_runtime.c) and `go build .` has refused with
-            # "C source files not allowed when not using cgo or SWIG".
-            r = subprocess.run(['go', 'build', '-o', pyrovm]
-                               + [os.path.basename(s) for s in srcs],
-                               cwd=vm_dir, capture_output=True, text=True)
+            import vmbuild
+            r = vmbuild.build('go', srcs, pyrovm, vm_dir)
             if r.returncode != 0:
                 print(f"[go] Error compiling Pyro VM:\n{r.stderr}", file=sys.stderr)
                 return
