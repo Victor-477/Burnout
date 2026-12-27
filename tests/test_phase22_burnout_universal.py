@@ -141,8 +141,9 @@ try:
     # ── 1. Stripped Native Binary Footprint & Standalone Architecture ──
     print("[22.1] Native standalone binary weight & doctor (PATH='')")
     sz_mb = os.path.getsize(burnout_exe) / (1024 * 1024)
-    check(f"burnout{ext} exists & stripped (< 8.5 MB, actual {sz_mb:.2f} MB)",
-          os.path.isfile(burnout_exe) and sz_mb < 8.5, f"size={sz_mb:.2f}MB")
+    # about 7.7 MB of VM and 3.5 MB of SQLite and PKCS#12; unstripped is 17 MB
+    check(f"burnout{ext} exists & stripped (< 13 MB, actual {sz_mb:.2f} MB)",
+          os.path.isfile(burnout_exe) and sz_mb < 13, f"size={sz_mb:.2f}MB")
     rc, out, err = run_bin(burnout_exe, ['version'], env=no_toolchain_env())
     check("burnout version runs with PATH=''", rc == 0 and 'Burnout v1.2.0' in out, f"rc={rc} out={out!r} err={err!r}")
     rc, out, err = run_bin(burnout_exe, ['doctor'], env=no_toolchain_env())

@@ -21,7 +21,7 @@ for name, cmd in [
     ('phase12', PY + [os.path.join(root, 'Cryo', 'examples', 'test_phase12.cryo'), '--backend', 'pyro',
                       '-o', os.path.join(B, 'test_phase12.pyro')]),
     ('build-self', PY + ['build-self']),
-]:
+][:3 if len(sys.argv) > 4 else None]:
     r = subprocess.run(cmd, cwd=V, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     out = r.stdout.decode('utf-8', 'replace')
     print('setup', name, r.returncode, flush=True)
@@ -29,6 +29,7 @@ for name, cmd in [
         note('error', 'setup ' + name, out[-2500:])
 
 T = sorted(glob.glob(os.path.join(root, 'Burnout', 'tests', 'test_*.py')))[i::n]
+T = [t for t in T if len(sys.argv) < 5 or os.path.basename(t)[:-3] in sys.argv[4:]]
 bad, ok = [], []
 for t in T:
     name, a = os.path.basename(t)[:-3], time.time()
@@ -42,8 +43,9 @@ for t in T:
     (ok if rc == 0 else bad).append(name)
     if rc != 0:
         L = out.replace('\r', '').split('\n')
-        F = [x for x in L if ('FAIL' in x or 'Error' in x or 'DIFF' in x) and not x.startswith('Skipping')][:14]
-        msg = '\n'.join([x[:300] + (' ~~ ' + x[-250:] if len(x) > 550 else '') for x in F] + ['...'] + L[-14:])[:5000]
+        K = [j for j, x in enumerate(L) if '[FAIL]' in x]
+        F = [y for j in K for y in L[j:j+4]] or [x for x in L if ('FAIL' in x or 'Error' in x or 'DIFF' in x) and not x.startswith('Skipping')][:14]
+        msg = '\n'.join([x[:900] + (' ~~ ' + x[-250:] if len(x) > 1150 else '') for x in F] + ['...'] + L[-14:])[:5000]
         note('error', f'{name} rc={rc}', msg)
 print(f'::notice title=summary::ok={len(ok)} bad={len(bad)} {" ".join(bad)}')
 sys.exit(bool(bad))
