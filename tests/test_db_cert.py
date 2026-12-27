@@ -173,7 +173,7 @@ def main():
             f.write('conteúdo')
         ossl('x509', '-in', 'c.pem', '-pubkey', '-noout', '-out', 'pub.pem')
         r = subprocess.run(['openssl', 'dgst', '-sha1', '-verify', 'pub.pem', '-signature', 'sig', 'dado'],
-                           cwd=tmp, capture_output=True, text=True)
+                           cwd=tmp, capture_output=True, text=True, encoding='utf-8', errors='replace')
         check('openssl verifies the signature', 'Verified OK' in r.stdout, r.stdout + r.stderr)
 
 

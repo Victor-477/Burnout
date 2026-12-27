@@ -203,9 +203,11 @@ def main():
             src = os.path.join(work, 'ovf.cryo')
             exe = os.path.join(work, 'ovf_native')
             b = subprocess.run([sys.executable, PYRO_CLI, 'build', src, '-o', exe],
-                               capture_output=True, text=True, timeout=600)
+                               capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
+            if sys.platform == 'win32':
+                exe += '.exe'       # `pyro build -o name` writes name.exe there
             if b.returncode == 0 and os.path.isfile(exe):
-                r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+                r = subprocess.run([exe], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
                 check("AOT native binary: aborts with the same message",
                       r.returncode != 0 and msg in r.stderr, (r.stdout + r.stderr)[-300:])
             else:

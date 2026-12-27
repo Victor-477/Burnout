@@ -88,7 +88,7 @@ def build(src, work, name):
     exe = os.path.join(work, name + ('.exe' if sys.platform == 'win32' else ''))
     p = subprocess.run([sys.executable, CRYOC, cf, '--backend', 'go',
                         '-o', os.path.join(work, name + '.go'), '--no-banner'],
-                       capture_output=True, text=True, timeout=300,
+                       capture_output=True, text=True, encoding='utf-8', timeout=300,
                        errors='replace')
     return p.returncode, (p.stdout + p.stderr), exe
 
@@ -96,7 +96,7 @@ def build(src, work, name):
 def run(exe, url, timeout=60):
     env = dict(os.environ)
     env['CRYO_LLM_URL'] = url
-    p = subprocess.run([exe], capture_output=True, text=True, env=env,
+    p = subprocess.run([exe], capture_output=True, text=True, encoding='utf-8', env=env,
                        timeout=timeout, errors='replace')
     return (p.stdout + p.stderr).strip()
 
@@ -274,7 +274,7 @@ def test_standalone_imports(work):
     if rc == 0:
         env = dict(os.environ)
         env.pop('CRYO_LLM_URL', None)
-        p = subprocess.run([exe], capture_output=True, text=True, env=env,
+        p = subprocess.run([exe], capture_output=True, text=True, encoding='utf-8', env=env,
                            timeout=60, errors='replace')
         check("llm() without CRYO_LLM_URL runs and exits 0",
               p.returncode == 0 and p.stdout.strip() == '',

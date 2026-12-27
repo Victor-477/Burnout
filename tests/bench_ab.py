@@ -77,7 +77,7 @@ def build_tree(dst, ref=None):
         # whatever else moved. Widen this if a change spans files.
         r = subprocess.run(['git', '-C', os.path.join(ROOT, 'Pyro'),
                             'show', f'{ref}:vm/main.go'],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace')
         if r.returncode != 0:
             print(f"could not read main.go at {ref}: {r.stderr.strip()[:200]}")
             return None
@@ -86,7 +86,7 @@ def build_tree(dst, ref=None):
             f.write(r.stdout)
     out = os.path.join(dst, 'vm' + EXE)
     r = subprocess.run(['go', 'build', '-o', out, '.'], cwd=dst,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace')
     if r.returncode != 0:
         print(f"build failed in {dst}:\n{r.stderr[-600:]}")
         return None

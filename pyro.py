@@ -53,8 +53,11 @@ def _err(msg):
 def find_cc():
     """(name, build(cfile, exe)->returncode) for a usable C compiler, or (None, None)."""
     def runner(argv):
-        return subprocess.run(argv, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace").returncode
+        r = subprocess.run(argv, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+        if r.returncode != 0:       # cl reports on stdout, the others on stderr
+            sys.stderr.write((r.stdout or "") + (r.stderr or ""))
+        return r.returncode
     for cc in ("gcc", "clang", "cc"):
         if shutil.which(cc):
             return cc, (lambda c, e, _cc=cc: runner([_cc, "-O2", "-o", e, c, RUNTIME,
@@ -148,6 +151,8 @@ def cmd_build(a):
             argv += ['--assets', a.assets]
         sys.exit(crossbuild.main(argv))
     out = a.output or (base + EXE)
+    if EXE and not out.lower().endswith(EXE):
+        out += EXE          # gcc appends it anyway, and Windows runs no other name
     build_native(a.input, os.path.abspath(out), safe=not a.unsafe,
                  sandbox=a.sandbox, verbose=True, assets=getattr(a, 'assets', None))
     print(f"[pyro] built {out}")

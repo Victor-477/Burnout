@@ -72,7 +72,7 @@ def run_bin(exe, argv, cwd=None, env=None, timeout=60):
         [exe] + list(argv),
         cwd=cwd or ROOT,
         env=env,
-        capture_output=True, text=True, errors='replace',
+        capture_output=True, text=True, encoding='utf-8', errors='replace',
         timeout=timeout,
     )
     return r.returncode, (r.stdout or '').replace('\r\n', '\n'), (r.stderr or '').replace('\r\n', '\n')
@@ -158,7 +158,7 @@ try:
             ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', inst_ps1,
              '-NonInteractive', '-NoPath', '-InstallDir', inst_dir,
              '-Langs', 'cryo,go,node,python', '-AutoUpdate', '-SourceExe', burnout_exe],
-            cwd=ROOT, capture_output=True, text=True, errors='replace', timeout=60,
+            cwd=ROOT, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60,
         )
         cfg_file = os.path.join(inst_dir, 'burnout.json')
         cfg = json.loads(open(cfg_file, encoding='utf-8').read()) if os.path.isfile(cfg_file) else {}
@@ -179,7 +179,7 @@ try:
             ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', inst_ps1,
              '-NonInteractive', '-Portable', '-InstallDir', port_dir,
              '-Langs', 'cryo,node', '-NoAutoUpdate', '-SourceExe', burnout_exe],
-            cwd=ROOT, capture_output=True, text=True, errors='replace', timeout=60,
+            cwd=ROOT, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60,
         )
         pcfg = json.loads(open(os.path.join(port_dir, 'burnout.json'), encoding='utf-8').read()) if os.path.isfile(os.path.join(port_dir, 'burnout.json')) else {}
         check("install.ps1 -Portable creates project-local portable bundle (auto_update=false)",

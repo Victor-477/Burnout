@@ -58,7 +58,7 @@ def run(engine, pyro, workdir, policy=None, sandbox=False):
         env['PYRO_POLICY'] = policy
     if sandbox:
         env['PYRO_SANDBOX'] = '1'
-    p = subprocess.run([engine, pyro], capture_output=True, text=True,
+    p = subprocess.run([engine, pyro], capture_output=True, text=True, encoding='utf-8',
                        cwd=workdir, env=env, timeout=30, errors='replace')
     return (p.stdout + p.stderr).strip()
 
@@ -68,7 +68,7 @@ def compile_src(src, out, workdir):
     open(cf, 'w', encoding='utf-8').write(src)
     return subprocess.run([sys.executable, CRYOC, cf, '--backend', 'pyro',
                            '-o', out, '--no-banner'],
-                          capture_output=True, text=True, cwd=ROOT)
+                          capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT)
 
 
 def test_declared(work, engines):
@@ -163,7 +163,7 @@ def main():
             open(cf, 'w', encoding='utf-8').write(src + '\n')
             r = subprocess.run([sys.executable, CRYOC, cf, '--backend', 'pyro',
                                 '-o', pf, '--no-banner'],
-                               capture_output=True, text=True, cwd=ROOT)
+                               capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT)
             if r.returncode != 0:
                 check(f"{tag} compiles", False, (r.stdout + r.stderr)[-200:])
                 return

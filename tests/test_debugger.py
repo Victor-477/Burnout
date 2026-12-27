@@ -93,7 +93,7 @@ def build_vm():
     import glob
     srcs = sorted(glob.glob(os.path.join(VMDIR, '*.go')))
     r = subprocess.run(['go', 'build', '-o', VM] + srcs,
-                       cwd=VMDIR, capture_output=True, text=True)
+                       cwd=VMDIR, capture_output=True, text=True, encoding='utf-8', errors='replace')
     return r.returncode == 0, r.stderr
 
 
@@ -104,7 +104,7 @@ def compile_pyro(work, src, name='p'):
     out = os.path.join(work, name + '.pyro')
     r = subprocess.run([sys.executable, CRYOC, cf, '--backend', 'pyro',
                         '-o', out, '--no-banner', '--no-cache'],
-                       capture_output=True, text=True, timeout=600)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
     return (cf, out) if r.returncode == 0 and os.path.isfile(out) else (cf, None)
 
 
@@ -143,7 +143,7 @@ def debug_section(path):
 def run_dbg(pyro, source, commands, timeout=120):
     r = subprocess.run([VM, '--debug', '--source=' + source, pyro],
                        input=''.join(c + '\n' for c in commands),
-                       capture_output=True, text=True, timeout=timeout)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
     return r.stdout + r.stderr
 
 
@@ -299,7 +299,7 @@ def test_inspection(cf, pyro):
 # ── 6. the debugger is off unless asked for ────────────────
 def test_off_by_default(work, pyro):
     print("\n── a normal run is unchanged ──")
-    plain = subprocess.run([VM, pyro], capture_output=True, text=True, timeout=300)
+    plain = subprocess.run([VM, pyro], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300)
     check("the program runs without --debug", plain.returncode == 0, plain.stderr[-300:])
     check("and prints exactly what it printed before",
           plain.stdout.replace('\r\n', '\n') == '2666646666700000\n49\n',
@@ -309,7 +309,7 @@ def test_off_by_default(work, pyro):
 
     # Stdin closing must not leave the VM spinning on EOF.
     r = subprocess.run([VM, '--debug', pyro], input='', capture_output=True,
-                       text=True, timeout=300)
+                       text=True, encoding='utf-8', errors='replace', timeout=300)
     check("--debug with no commands finishes instead of hanging on EOF",
           r.returncode == 0, r.stderr[-300:])
 
@@ -318,7 +318,7 @@ def test_off_by_default(work, pyro):
 def test_profiler(work, pyro):
     print("\n── sampling profiler ──")
     r = subprocess.run([VM, '--profile', '--profile-hz=5000', pyro],
-                       capture_output=True, text=True, timeout=600)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
     out = r.stderr
     check("the program still runs and prints", '2666646666700000' in r.stdout,
           r.stdout[:200])
@@ -336,7 +336,7 @@ def test_profiler(work, pyro):
 
     out_file = os.path.join(work, 'prof.txt')
     r = subprocess.run([VM, '--profile', '--profile-out=' + out_file, pyro],
-                       capture_output=True, text=True, timeout=600)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
     check("--profile-out writes to a file", os.path.isfile(out_file))
     if os.path.isfile(out_file):
         txt = open(out_file, encoding='utf-8').read()
@@ -349,12 +349,12 @@ def test_profiler(work, pyro):
     _cf, tiny = compile_pyro(work, 'print(1);\n', 'tiny')
     if tiny:
         r = subprocess.run([VM, '--profile', '--profile-hz=1', tiny],
-                           capture_output=True, text=True, timeout=300)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300)
         check("a program shorter than one sample period says so",
               'less than one sampling period' in r.stderr, r.stderr[:300])
 
     r = subprocess.run([VM, '--profile-hz=0', pyro], capture_output=True,
-                       text=True, timeout=300)
+                       text=True, encoding='utf-8', errors='replace', timeout=300)
     check("a nonsense sampling rate is refused",
           r.returncode != 0 and 'positive' in r.stderr, r.stderr[:200])
 
@@ -362,11 +362,11 @@ def test_profiler(work, pyro):
 # ── 8. option handling ─────────────────────────────────────
 def test_options(work, pyro):
     print("\n── options ──")
-    r = subprocess.run([VM, '--help'], capture_output=True, text=True, timeout=120)
+    r = subprocess.run([VM, '--help'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
     check("--help lists the new options",
           '--debug' in r.stdout and '--profile' in r.stdout, r.stdout[:300])
 
-    r = subprocess.run([VM, '--nope', pyro], capture_output=True, text=True,
+    r = subprocess.run([VM, '--nope', pyro], capture_output=True, text=True, encoding='utf-8', errors='replace',
                        timeout=120)
     check("an unknown option is refused", r.returncode != 0, r.stdout[:200])
     check("and the message names it", '--nope' in r.stderr, r.stderr[:300])
@@ -376,7 +376,7 @@ def test_options(work, pyro):
     _cf, argp = compile_pyro(work, 'string[] a = args(); print(len(a));\n', 'argp')
     if argp:
         r = subprocess.run([VM, argp, '--debug', 'x'], capture_output=True,
-                           text=True, timeout=300)
+                           text=True, encoding='utf-8', errors='replace', timeout=300)
         check("arguments after the program are the program's",
               r.stdout.strip() == '2', repr(r.stdout))
 

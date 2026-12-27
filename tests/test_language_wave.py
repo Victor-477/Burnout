@@ -504,7 +504,7 @@ try:
         with open(path, 'w', encoding='utf-8') as f:
             f.write(f'print("programa {i}");')
         return subprocess.run([sys.executable, os.path.join(BURNOUT, 'pyro.py'), 'run', path],
-                              capture_output=True, text=True, errors='replace',
+                              capture_output=True, text=True, encoding='utf-8', errors='replace',
                               timeout=300).stdout.strip()
     with ThreadPoolExecutor(max_workers=6) as pool:
         got = list(pool.map(run_same_name, range(12)))

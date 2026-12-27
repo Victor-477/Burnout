@@ -231,7 +231,7 @@ class TestLLMBackend(unittest.TestCase):
                 """)
 
             cmd = [sys.executable, CRYOC, cryo_file, "--backend", "llm", "-o", out_file, "--no-banner"]
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
             self.assertEqual(res.returncode, 0, f"CLI compilation failed: {res.stderr}")
             self.assertTrue(os.path.exists(out_file), "Output .llm file was not created")
 

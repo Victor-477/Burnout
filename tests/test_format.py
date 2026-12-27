@@ -52,7 +52,7 @@ def compile_to(src, work, backend, out):
         f.write(src)
     p = subprocess.run([sys.executable, CRYOC, cf, '--backend', backend,
                         '-o', os.path.join(work, out), '--no-banner'],
-                       capture_output=True, text=True, timeout=180,
+                       capture_output=True, text=True, encoding='utf-8', timeout=180,
                        errors='replace')
     return p.returncode, (p.stdout + p.stderr)
 
@@ -62,7 +62,7 @@ def run_pyro(src, work):
     with open(cf, 'w', encoding='utf-8') as f:
         f.write(src)
     p = subprocess.run([sys.executable, PYRO, 'run', cf],
-                       capture_output=True, text=True, timeout=180,
+                       capture_output=True, text=True, encoding='utf-8', timeout=180,
                        errors='replace')
     return p.stdout.replace('\r\n', '\n').strip()
 
@@ -72,7 +72,7 @@ def run_go(src, work):
     if rc != 0:
         return f"<compile failed> {log[-200:]}"
     p = subprocess.run(['go', 'run', 'prog.go'], cwd=work, capture_output=True,
-                       text=True, timeout=300, errors='replace')
+                       text=True, encoding='utf-8', timeout=300, errors='replace')
     return (p.stdout + p.stderr).replace('\r\n', '\n').strip()
 
 
@@ -81,7 +81,7 @@ def run_node(src, work):
     if rc != 0:
         return f"<compile failed> {log[-200:]}"
     p = subprocess.run(['node', os.path.join(work, 'prog.js')],
-                       capture_output=True, text=True, timeout=180,
+                       capture_output=True, text=True, encoding='utf-8', timeout=180,
                        errors='replace')
     return (p.stdout + p.stderr).replace('\r\n', '\n').strip()
 
@@ -206,7 +206,7 @@ def test_c_backend(work):
     check("precision and grouping compile on C", rc == 0, log[-200:])
     if rc == 0:
         if os.path.isfile(exe):
-            p = subprocess.run([exe], capture_output=True, text=True,
+            p = subprocess.run([exe], capture_output=True, text=True, encoding='utf-8',
                                timeout=120, errors='replace')
             out = p.stdout.replace('\r\n', '\n').strip()
             check("C agrees with pyro on the digits",
@@ -219,7 +219,7 @@ def test_c_backend(work):
     rc, log = compile_to('print("${42:>8d}");\n', work, 'c', 'w.c')
     check("a width compiles on C", rc == 0, log[-200:])
     if rc == 0 and os.path.isfile(wexe):
-        p = subprocess.run([wexe], capture_output=True, text=True,
+        p = subprocess.run([wexe], capture_output=True, text=True, encoding='utf-8',
                            timeout=120, errors='replace')
         # NOT .strip(): that would eat the leading padding under test
         got = p.stdout.replace('\r\n', '\n').rstrip()
@@ -242,7 +242,7 @@ def test_c_conversions(work):
     check("compiles on C", rc == 0, log[-200:])
     exe = os.path.join(work, 'conv.exe' if sys.platform == 'win32' else 'conv')
     if rc == 0 and os.path.isfile(exe):
-        p = subprocess.run([exe], capture_output=True, text=True, timeout=120,
+        p = subprocess.run([exe], capture_output=True, text=True, encoding='utf-8', timeout=120,
                            errors='replace')
         got = p.stdout.replace('\r\n', '\n').strip()
         check("C matches pyro (to_number of a float keeps its fraction)",
@@ -270,7 +270,7 @@ def test_selfhost(work):
     rc, log = 0, ''
     p = subprocess.run([sys.executable, CRYOC, pyroc_src, '--backend', 'pyro',
                         '-o', pyroc, '--no-banner'], capture_output=True,
-                       text=True, timeout=300, errors='replace')
+                       text=True, encoding='utf-8', timeout=300, errors='replace')
     if p.returncode != 0 or not os.path.isfile(pyroc):
         check("selfhost compiler builds", False, (p.stdout + p.stderr)[-250:])
         return
@@ -282,7 +282,7 @@ def test_selfhost(work):
     out = os.path.join(work, 'spec.pyro')
     if os.path.exists(out):
         os.remove(out)
-    r = subprocess.run([vm, pyroc, spec, out], capture_output=True, text=True,
+    r = subprocess.run([vm, pyroc, spec, out], capture_output=True, text=True, encoding='utf-8',
                        timeout=180, errors='replace')
     log = r.stdout + r.stderr
     check("a spec is refused with a message naming the reference compiler",
@@ -295,10 +295,10 @@ def test_selfhost(work):
     with open(plain, 'w', encoding='utf-8') as f:
         f.write('number x = 1.5;\nprint("v=${x}");\n')
     pout = os.path.join(work, 'plain.pyro')
-    subprocess.run([vm, pyroc, plain, pout], capture_output=True, text=True,
+    subprocess.run([vm, pyroc, plain, pout], capture_output=True, text=True, encoding='utf-8',
                    timeout=180, errors='replace')
     if os.path.isfile(pout):
-        r = subprocess.run([vm, pout], capture_output=True, text=True,
+        r = subprocess.run([vm, pout], capture_output=True, text=True, encoding='utf-8',
                            timeout=120, errors='replace')
         check("plain interpolation still compiles and runs",
               r.stdout.strip() == 'v=1.5', r.stdout.strip())

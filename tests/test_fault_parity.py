@@ -46,7 +46,7 @@ def run_artifact(tmp, name, src, backend, extra_flags=()):
     elif backend == "go":
         exe = Path(tmp) / f"{name}_{backend}.exe"
         b = subprocess.run(["go", "build", "-o", str(exe), str(art)],
-                           capture_output=True, text=True, env=env, timeout=60)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', env=env, timeout=60)
         if b.returncode != 0:
             return b.returncode, b.stdout.strip(), b.stderr.strip()
         cmd = [str(exe)]

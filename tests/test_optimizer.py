@@ -65,7 +65,7 @@ def gen_go(src, work, opt=True, stem='p'):
             '--no-banner']
     if not opt:
         args.append('--no-opt')
-    p = subprocess.run(args, capture_output=True, text=True, timeout=300,
+    p = subprocess.run(args, capture_output=True, text=True, encoding='utf-8', timeout=300,
                        errors='replace')
     text = ''
     if os.path.isfile(out):
@@ -80,7 +80,7 @@ def run_pyro(src, work):
     with open(cf, 'w', encoding='utf-8') as f:
         f.write(src)
     p = subprocess.run([sys.executable, PYRO, 'run', cf], capture_output=True,
-                       text=True, timeout=300, errors='replace')
+                       text=True, encoding='utf-8', timeout=300, errors='replace')
     return p.stdout.replace('\r\n', '\n').strip()
 
 
@@ -90,7 +90,7 @@ def run_go(src, work, opt=True):
         return f"<compile failed> {log[-200:]}"
     if not os.path.isfile(exe):
         return '<no binary>'
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=180,
+    r = subprocess.run([exe], capture_output=True, text=True, encoding='utf-8', timeout=180,
                        errors='replace')
     return (r.stdout + r.stderr).replace('\r\n', '\n').strip()
 
@@ -259,7 +259,7 @@ def test_cross_backend(work):
             subprocess.run([sys.executable, CRYOC, cf, '--backend', 'node',
                             '-o', js, '--no-banner'], capture_output=True,
                            timeout=300)
-            r = subprocess.run(['node', js], capture_output=True, text=True,
+            r = subprocess.run(['node', js], capture_output=True, text=True, encoding='utf-8',
                                timeout=120, errors='replace')
             outs['node'] = (r.stdout + r.stderr).replace('\r\n', '\n').strip()
         for b, out in outs.items():

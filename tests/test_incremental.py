@@ -55,7 +55,7 @@ def build(work, src_name, *flags, backend='pyro', out='o.bin'):
         os.remove(outp)
     p = subprocess.run([sys.executable, CRYOC, os.path.join(work, src_name),
                         '--backend', backend, '-o', outp, '--no-banner', *flags],
-                       capture_output=True, text=True, cwd=work, timeout=300,
+                       capture_output=True, text=True, encoding='utf-8', cwd=work, timeout=300,
                        errors='replace')
     data = None
     if os.path.isfile(outp):
@@ -193,7 +193,7 @@ def test_clear(work):
     d = os.path.join(work, '.cryocache')
     check("the cache has entries before clearing", os.path.isdir(d))
     p = subprocess.run([sys.executable, CRYOC, '--clear-cache', '--no-banner'],
-                       capture_output=True, text=True, cwd=work, timeout=120,
+                       capture_output=True, text=True, encoding='utf-8', cwd=work, timeout=120,
                        errors='replace')
     check("--clear-cache reports what it removed",
           'cleared' in (p.stdout + p.stderr), (p.stdout + p.stderr)[-150:])

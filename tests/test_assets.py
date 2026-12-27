@@ -51,7 +51,7 @@ def check(label, cond, detail=''):
 
 
 def run(cmd, cwd=None):
-    p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd or ROOT)
+    p = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=cwd or ROOT)
     return p.returncode, (p.stdout + p.stderr)
 
 

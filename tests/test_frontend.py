@@ -189,7 +189,7 @@ def test_strip():
 
 def _run(args):
     p = subprocess.run([sys.executable, CRYOC] + args,
-                       capture_output=True, text=True, cwd=ROOT)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT)
     return p.returncode, p.stdout + p.stderr
 
 
@@ -263,7 +263,7 @@ def test_node_lowering():
         # unescaped backtick in the author's markup would not be.
         if shutil.which('node'):
             rc2 = subprocess.run(['node', '--check', out],
-                                 capture_output=True, text=True)
+                                 capture_output=True, text=True, encoding='utf-8', errors='replace')
             check("node parses the generated file", rc2.returncode == 0,
                   (rc2.stdout + rc2.stderr)[-300:])
 
@@ -282,7 +282,7 @@ def test_node_lowering():
             check("the interpolation marker is escaped", '\\${' in js, js[:400])
             if shutil.which('node'):
                 rc2 = subprocess.run(['node', '--check', out],
-                                     capture_output=True, text=True)
+                                     capture_output=True, text=True, encoding='utf-8', errors='replace')
                 check("and node still parses it", rc2.returncode == 0,
                       (rc2.stdout + rc2.stderr)[-300:])
 
