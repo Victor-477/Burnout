@@ -5,48 +5,44 @@ on:
     branches: [claude/loving-babbage-awmg3x]
 permissions:
   contents: read
+concurrency: {group: windows, cancel-in-progress: true}
 defaults:
   run:
     shell: pwsh
 jobs:
   suite:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
-        v:
-          - {name: new, burnout: 96c64d553a8e08cf38e745351cbeccfac0e8e2d9, cryo: a8199c183a6fb49cb110851e850e354273cb096d, pyro: 1533a3a275560923db4a2b23aec2f3211eef2382}
-          - {name: old, burnout: 486117be332b21b4fa4edf2a9fb8db29b9c72a03, cryo: 16fcf8eddd0f5c0cab6b95f965445441b55d7829, pyro: ee46d810dc98b0a705f6d56a9eb1ccc2cb693a9d}
-    name: suite ${{ matrix.v.name }} ${{ matrix.shard }}
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    name: suite ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v4
-        with: {path: ci}
+        with: {path: w/Burnout}
       - uses: actions/checkout@v4
-        with: {repository: Victor-477/Burnout, ref: '${{ matrix.v.burnout }}', path: w/Burnout}
+        with: {repository: Victor-477/Cryo, ref: dev, path: w/Cryo}
       - uses: actions/checkout@v4
-        with: {repository: Victor-477/Cryo, ref: '${{ matrix.v.cryo }}', path: w/Cryo}
+        with: {repository: Victor-477/pyro, ref: dev, path: w/Pyro}
       - uses: actions/checkout@v4
-        with: {repository: Victor-477/pyro, ref: '${{ matrix.v.pyro }}', path: w/Pyro}
-      - run: python ci/.github/win_suite.py w ${{ matrix.shard }} 6
+        with: {repository: Victor-477/Cryo-Pyro-Documentation, ref: main, path: w/Cryo Pyro Documentation}
+      - run: python w/Burnout/.github/win_suite.py w ${{ matrix.shard }} 12
   emp:
     runs-on: windows-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        emp:
-          - {name: main, ref: 5197d49987f75ab8dfaf4ee856067ae1e7281523}
-          - {name: v0.5, ref: 5197d49987f75ab8dfaf4ee856067ae1e7281523}
+        emp: [{name: main, ref: main}, {name: v0.5, ref: 9405eb4437662414f6278cf620743d8bd76d622d}]
     name: emp ${{ matrix.emp.name }}
     steps:
       - uses: actions/checkout@v4
-        with: {repository: Victor-477/Burnout, ref: 96c64d553a8e08cf38e745351cbeccfac0e8e2d9, path: Burnout}
+        with: {path: Burnout}
       - uses: actions/checkout@v4
-        with: {repository: Victor-477/Cryo, ref: a8199c183a6fb49cb110851e850e354273cb096d, path: Cryo}
+        with: {repository: Victor-477/Cryo, ref: dev, path: Cryo}
       - uses: actions/checkout@v4
-        with: {repository: Victor-477/pyro, ref: 1533a3a275560923db4a2b23aec2f3211eef2382, path: Pyro}
+        with: {repository: Victor-477/pyro, ref: dev, path: Pyro}
       - uses: actions/checkout@v4
         with: {repository: Victor-477/Engineering-Modular-Process-EMP-, ref: '${{ matrix.emp.ref }}', path: EMP}
       - name: Go VM, as the EMP README asks
