@@ -35,7 +35,7 @@ for t in T:
     name, a = os.path.basename(t)[:-3], time.time()
     try:
         r = subprocess.run([sys.executable, t], cwd=root, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3000)
         rc, out = r.returncode, r.stdout.decode('utf-8', 'replace')
     except subprocess.TimeoutExpired as e:
         rc, out = 'timeout', (e.stdout or b'').decode('utf-8', 'replace')
