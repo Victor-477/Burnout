@@ -2,7 +2,7 @@
 
 Este documento investiga como incorporar bibliotecas à linguagem Cryo. Ele parte de uma experiência concreta: a escrita da [Cryo-Math](https://github.com/Victor-477/Cryo-Math), uma biblioteca matemática em Cryo puro (cerca de 60 funções: trigonometria, logaritmos, combinatória, estatística), e de uma [calculadora](https://github.com/Victor-477/Cryo_Calculator) que a usa.
 
-> **Situação em dezembro de 2026:** a proposta A está implementada. `import "@std/x.cryo"` resolve para `cryo/lib/` sem `cryo.toml`, e a biblioteca ganhou dez módulos: `testing`, `text`, `csv`, `path`, `validate`, `config`, `table`, `cli`, `log` e `collections`. A referência está em [Standard library](https://victor-477.github.io/Cryo-Pyro-Documentation/#/stdlib). O que segue é a análise original.
+> **Situação em dezembro de 2026:** a proposta A está implementada. `import "@std/x.cryo"` resolve para `cryo/lib/` sem `cryo.toml`, e a biblioteca ganhou dez módulos: `testing`, `text`, `csv`, `path`, `validate`, `config`, `table`, `cli`, `log` e `collections`. Depois vieram `payments` (Pix, boleto, multa e juros) e `qr` (QR Code). A referência está em [Standard library](https://victor-477.github.io/Cryo-Pyro-Documentation/#/stdlib). O que segue é a análise original.
 
 ## Resumo
 
