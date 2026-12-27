@@ -25,10 +25,10 @@ for fix in ('', 'null'):
                 try:
                     if kind == 'cb':
                         if n == 'native': continue
-                        c = compiler.compile_source(src, 'c'); open('x.c', 'w', encoding='utf-8').write(c)
+                        c = compiler.compile_source(src, 'c', safe=True); open('x.c', 'w', encoding='utf-8').write(c)
                         b = sh(['gcc', o, *inc, '-I', R, '-o', 'x.exe', 'x.c', R + '/cryo_runtime.c', '-lm', '-lws2_32', '-lwinhttp'])
                     else:
-                        d = compiler.compile_source(src, 'pyro'); open('x.pyro', 'wb').write(d)
+                        d = compiler.compile_source(src, 'pyro', safe=True); open('x.pyro', 'wb').write(d)
                         if kind == 'aot':
                             open('x.c', 'w', encoding='utf-8').write(pyro.emit_c('x.pyro'))
                             b = sh(['gcc', o, *inc, '-I', V, '-o', 'x.exe', 'x.c', V + '/pyro_runtime.c', '-lm', '-lws2_32'])
