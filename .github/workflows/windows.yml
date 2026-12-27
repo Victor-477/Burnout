@@ -5,7 +5,7 @@ on:
     branches: [claude/loving-babbage-awmg3x]
 permissions:
   contents: read
-concurrency: {group: windows, cancel-in-progress: true}
+concurrency: {group: windows-cvm, cancel-in-progress: true}
 defaults:
   run:
     shell: pwsh
