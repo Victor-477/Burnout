@@ -5,7 +5,7 @@ on:
     branches: [claude/loving-babbage-awmg3x]
 permissions:
   contents: read
-concurrency: {group: windows-cvm, cancel-in-progress: true}
+concurrency: {group: windows-probe, cancel-in-progress: true}
 defaults:
   run:
     shell: pwsh
@@ -27,4 +27,4 @@ jobs:
         with: {repository: Victor-477/pyro, ref: dev, path: w/Pyro}
       - uses: actions/checkout@v4
         with: {repository: Victor-477/Cryo-Pyro-Documentation, ref: main, path: w/Cryo Pyro Documentation}
-      - run: python w/Burnout/.github/win_suite.py w 0 1 test_c_vm
+      - run: python w/Burnout/.github/probe.py
