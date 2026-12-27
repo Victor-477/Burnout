@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Natives 126-133: SQLite, PKCS#12 certificates and HTTPS with a client
+"""Natives 126-135: SQLite, PKCS#12 certificates and HTTPS with a client
 certificate. The certificate half needs `openssl`; without it, it is skipped."""
 import base64
 import os
@@ -48,6 +48,30 @@ try { db_query(b, "SELECT 1", []); } catch (string e) { print(contains(e, "close
 write_file("lixo.db", repeat("nao sou um banco ", 100));
 try { db_open("lixo.db"); print("abriu"); } catch (string e) { print(contains(e, "not a database")); }
 b = db_open("t.db"); print(len(db_query(b, "SELECT * FROM t", [])));
+'''
+
+CONFINED = r'''
+int b = db_open("dentro/t.db");
+db_exec(b, "CREATE TABLE t(x)", []);
+try { db_exec(b, "ATTACH DATABASE 'fora.db' AS z", []); print("ATTACH escapou"); } catch (string e) { print("attach recusado"); }
+try { db_exec(b, "VACUUM INTO 'fora.db'", []); print("VACUUM escapou"); } catch (string e) { print("vacuum recusado"); }
+print(len(db_query(b, "SELECT * FROM t", [])));
+map<string,string> h = {}; map<string,string> o = {"pfx": "fora.pfx"};
+http_start("GET", "http://127.0.0.1:9/", h, "", o);
+print("http_start escapou");
+'''
+
+CHILD = r'''
+try { db_query(1, "SELECT 1", []); print("alcancou o pai"); } catch (string e) { print("isolado"); }
+print(db_open(":memory:"));
+'''
+
+PARENT = r'''
+int b = db_open(":memory:");
+print(b);
+print(trim(to_string(pyro_run_capture("filho.pyro", [], false)["stdout"])));
+print(len(db_query(b, "SELECT 1", [])));
+try { db_query(2, "SELECT 1", []); print("alcancou o filho"); } catch (string e) { print("fechado"); }
 '''
 
 CERT = r'''
@@ -102,6 +126,15 @@ def main():
         got, raw = cryo(tmp, DB)
         check('SQLite: parameters, rollback, NULL, errors, reopen',
               got[-7:] == ['2', "1|x'); DROP TABLE t; --||", '2|ação||', 'true', 'true', 'true', '2'], raw)
+        os.mkdir(os.path.join(tmp, 'dentro'))
+        got, raw = cryo(tmp, CONFINED, env={'PYRO_POLICY': 'fs.write=dentro;fs.read=dentro;net=*'})
+        check('a policy holds inside the SQL and in http_start',
+              'attach recusado\nvacuum recusado\n0' in raw and 'http_start() denied' in raw
+              and 'escapou' not in raw and not os.path.exists(os.path.join(tmp, 'fora.db')), raw)
+        cryo(tmp, CHILD)
+        os.replace(os.path.join(tmp, 'p.out'), os.path.join(tmp, 'filho.pyro'))
+        got, raw = cryo(tmp, PARENT)
+        check('a child program has its own handles', got[-5:] == ['1', 'isolado', '2', '1', 'fechado'], raw)
         for b in ('go', 'node', 'c'):
             _, raw = cryo(tmp, 'print(db_open("x.db"));', b)
             check(f'{b}: refused by name', 'only exist on the Pyro VM' in raw, raw)
