@@ -34,7 +34,7 @@ def _build_stripped_vm(build_dir: str) -> str:
     """Build a lightweight stripped Pyro VM (`-trimpath -ldflags=-s -w`).
 
     Stripping DWARF and symbol tables cuts the standalone Burnout executable
-    size by ~30-35% (~10.4 MB -> ~6.8 MB) with zero runtime overhead.
+    size by ~30-35% (~17 MB -> ~12 MB) with zero runtime overhead.
     """
     ext = '.exe' if os.name == 'nt' else ''
     rel_vm = os.path.join(build_dir, 'pyrovm_release' + ext)
