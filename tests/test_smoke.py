@@ -385,15 +385,17 @@ except Exception as e:
           'int, number, string or bool' in str(e))
 # 11.27 — scalar optionals are SUPPORTED on C now (int?/number?/bool?/string?),
 # so the old "c rejects optional" assertion was retired rather than relaxed.
-# What is still refused is an optional of a type with no pointer form, and the
-# message has to name the supported ones instead of just pointing at go.
+# A struct, an array and a map are pointers there already, so an optional one is
+# the same pointer. What is still refused is an optional of a type C does not
+# have, and the message has to name the ones it does.
 check("c aceita int? (11.27)", 'int64_t*' in gen_c('int? x = null; print(x ?? 1);'))
 check("c aceita string?", isinstance(gen_c('string? s = null; print(s ?? "d");'), str))
+check("c aceita optional de struct", 'S* p' in gen_c('struct S { int a; } S? p = null;'))
 try:
-    gen_c('struct S { int a; } S? p = null;')
-    check("c rejeita optional de struct (should fail)", False)
+    gen_c('future<int>? p = null;')
+    check("c rejeita optional de future (should fail)", False)
 except Exception as e:
-    check("c rejeita optional de struct, nomeando os suportados",
+    check("c rejeita optional de future, nomeando os suportados",
           'int?' in str(e) and 'string?' in str(e))
 
 # ── Phase 2: concurrency (async) + HTTP (backend Go) ────────

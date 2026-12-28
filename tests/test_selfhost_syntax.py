@@ -37,6 +37,7 @@ SELFHOST = os.path.join(ROOT, 'cryo', 'selfhost')
 VM = os.path.join(ROOT, 'build', 'pyrovm.exe' if sys.platform == 'win32' else 'pyrovm')
 
 from selfhost_ast import reference_ast                                  # noqa: E402
+from scope_programs import MOD, ACROSS, HIDING, PLAIN                      # noqa: E402
 from wave_programs import ACCEPTED, DECL, MODULES, REFUSED, RUN         # noqa: E402
 
 _passed = _failed = 0
@@ -80,6 +81,50 @@ SHAPES = [
 
 # (what it shows, program). The reference's output is the expected one.
 PROGRAMS = [
+    ('one name, several variables', HIDING),
+    ('one name, several variables, without lambdas', PLAIN),
+    ("a module's own names, block by block", ACROSS),
+    ('the same names in two modules',
+     'import "outro.cryo" as g; import "outro2.cryo" as h; fn s() -> int ={ return 3; } print("${g::d()} ${h::d()} ${s()}");'),
+    ('a type in parentheses', '''fn f((int?)[] v) -> (int?)[] ={ return v; } struct S { (int?)[] a; }
+fn g((fn(int)->int)[] v) -> int ={ return v[0](4); } (int?)[] q; q = f([1, null]); print(q);
+if (len(q) > 1) { (string?)[][] w = [["a", null], []]; print(w); } S s = S { a: q }; print(len(s.a));
+map<string,(int?)[]> m = {}; m["a"] = [null]; print(m); (fn(int)->int)[] fs = [(int x) => x + 1]; print(fs[0](2) + g(fs));
+int soma = 0; for (int? o in q) { if (o != null) { soma += o; } } print(soma);'''),
+    ('slices', 'int[] a = [1, 2, 3, 4]; print(a[0..2]); print(a[1..]); print(a[..=2]); print("abcdef"[2..4]); string s = "xyz"; print(s[1..]);'),
+    ('spreads', '''int[] a = [1, 2]; int[] b = [0, ...a, 3, ...a]; print(b); int[] c = [...a]; c.push(9); print(a);
+map<string,int> m = {"a": 1}; map<string,int> n = {"z": 0, ...m, "b": 2, "a": 5}; print(n); map<string,int> q = {...m}; q["w"] = 1; print(m);'''),
+    ('an array with a comma missing', 'print(["a" "b"]);'),
+    ('a range as a value', 'int[] r = 0..4; print(r); print(1..=3);'),
+    ('pipes', '''fn add(int a, int b = 5) -> int ={ return a + b; }
+print(10 |> add() |> add(1) |> add); print(5 |> (int x) => x * x |> add(1)); print("  a " |> trim |> len);
+print(("42" |> parse_int) ?? 0); print("ab" |> capitalize |> pad_start(5, "."));
+print([3, 1, 2] |> filter((int x) => x > 1) |> map((int x) => x * 2));'''),
+    ('comprehensions', '''int k = 10; print([x * 2 for x in [1, 2, 3] if x > 1]); print([x + k for (int x in 0..3)]);
+map<string,int> m = {s: len(s) for s in ["a", "bb"]}; print(m); print([i * v for (i, v in enumerate([5, 6]))]);'''),
+    ('loops over two names', '''for (i, x in enumerate(["a", "b"])) { print("${i}${x}"); }
+map<string,int> m = {"q": 4}; for (string k, int v in m) { print("${k}${v}"); } for (k, v in pairs(m)) { print(k); }
+fn f() -> int ={ for (k, v in {"a": 1, "b": 2}) { if (v == 2) { return v; } } return 0; } print(f());'''),
+    ('lambdas', '''fn mk(int n) -> fn(int)->fn(int)->int ={ int k = n * 2; return (int x) => (int y) => x + y + k; } print(mk(1)(2)(3));
+fn(string)->string h = (string s) => { string t = upper(s); return t + "!"; }; print(h("a"));
+struct P { int a; fn(int)->int f; } int w = 3; P p = P { a: 1, f: (int x) => x * w }; print(p.f(5));
+int z = 5; fn(int)->int g = (int x) => x + z; z = 7; print(g(1)); const string A = "a" + "b"; fn()->string q = () => A; print(q());'''),
+    ('functions that take one', '''int[] xs = [3, 1, 2]; fn dbl(int x) -> int ={ return x * 2; } print(map(xs, dbl));
+print(reduce(xs, (int a, int b) => a + b, 0)); print(any(xs, (int x) => x > 2)); print(all(xs, (int x) => x > 2));
+print(find_first(xs, (int x) => x < 3)); fn filter(int a) -> int ={ return a; } print(filter(3));'''),
+    ('module variables', 'int x = 1; fn f() -> int ={ x += 1; return x; } print(f()); print(x); x++; print(f());'),
+    ('statements without their `;`', '''int[] v = [1, 2]
+int s = 0
+for (int i = 0; i < 2; i++) { s += v[i] }
+string t = "a" + to_string(s)
+print(t)
+fn f() -> int ={ int a = 1
+ a += 2
+ return a }
+print(f())'''),
+    ('a guard in parentheses', '''enum R { Ok(int), Err(string) }
+fn f(R r) ={ match r { Ok(v) if (v > 1) => print("big"); Ok(v) => print(v); Err(e) => print(e) } } f(Ok(2)); f(Ok(1)); f(Err("x"));'''),
+    ('builtins written in Cryo', '''print((parse_int("42") ?? 0) + 1); print(is_digit("4a")); print(title_case("ola mundo")); print(is_space("\\r"));'''),
     ('labels out of a switch, a try with finally and a match', r"""
 enum R { Ok(int), Err(string) }
 fn f(int n) -> string ={
@@ -219,29 +264,29 @@ MORE_REFUSED = [
     ('an enum member that is not there', 'enum E { A } print(E.B);', "'E' has no member 'B'"),
     ('a required parameter after a default', 'fn f(int a = 1, int b) ={ }', "'b' cannot follow"),
     ('a name that is not declared, inside a string', 'print("a ${nada}");', "undeclared variable 'nada'"),
-    ('the same function in two modules', 'import "wave_enums.cryo" as g; import "outro.cryo" as h; print(g::d());',
-     "'d' is declared in two modules"),
+    ('the same function in two modules without an alias', 'import "outro.cryo"; import "outro2.cryo"; print(d());',
+     "duplicate declaration 'd'"),
+    ('a function that is not pub', 'import "outro.cryo" as h; print(h::s());', "'s' is not pub in module 'h'"),
+    ('a function the module does not have', 'import "outro.cryo" as h; print(h::z());', "unknown function 'z' in module 'h'"),
+    ('two modules that import each other', 'import "volta1.cryo" as v; print(v::f());', 'import cycle detected'),
+    ('a name of an inner block, after it', 'if (true) { int x = 1; } print(x);', "undeclared variable 'x'"),
     ('a parameter used outside its function', 'fn f(int n) -> int ={ return n; } print(n);', "undeclared variable 'n'"),
 ]
 
 # Programs of the wave that need what this compiler does not have.
 NOT_YET = {'a module exports its types, traits, impls, defaults and enum members': 'TRAIT',
            'a method goes to the type of its receiver': 'TRAIT',
-           'generics reach every kind of statement': '',
-           'a comprehension captures a function': ''}
+           'generics reach every kind of statement': ''}
 
 MORE_NOT_YET = [
-    ('a lambda', 'fn(int)->int f = (int x) => x + 1; print(f(1));'),
-    ('a slice', 'int[] a = [1, 2, 3]; print(a[0..2]);'),
-    ('a pipe', 'fn f(int a, int b) -> int ={ return a + b; } int x = 1 |> f(2); print(x);'),
     ('a format spec', 'number x = 1.5; print("${x:.2f}");'),
-    ('a comprehension', 'int[] a = [x * 2 for x in [1, 2]]; print(a);'),
     ('a generic function', 'fn id<T>(T x) -> T ={ return x; } print(id<int>(3));'),
     ('a generic struct', 'struct Par<A, B> { A a; B b; } Par<int, string> p = new Par<int, string> { a: 1, b: "x" }; print(p.b);'),
     ('an optional field access', 'struct U { int a; } U? u = null; print(u?.a ?? 3);'),
     ('a match in an expression', 'print(match 1 { 1 => "a", _ => "b" });'),
     ('a range as a pattern', 'match 5 { 1..9 => print("a"); _ => print("b"); }'),
-    ('a module variable inside a function', 'int x = 1; fn f() -> int ={ return x; } print(f());'),
+    ('a lambda that uses a variable assigned after it',
+     'fn f() -> int ={ int x = 1; fn(int)->int g = (int y) => x + y; x = 2; return g(1); } print(f());'),
     ('permissions', 'permissions { net: ["a.com"] }\nprint(1);'),
     ('defer', 'fn f() ={ defer { print(1); } print(2); } f();'),
 ]
@@ -310,7 +355,11 @@ try:
         sys.exit(0)
     for name, text in MODULES.items():
         put(name, text)
-    put('outro.cryo', 'pub fn d() -> int ={ return 1; }')
+    put('outro.cryo', 'fn s() -> int ={ return 1; } pub fn d() -> int ={ return s(); }')
+    put('outro2.cryo', 'fn s() -> int ={ return 2; } pub fn d() -> int ={ return s(); }')
+    put('volta1.cryo', 'import "volta2.cryo" as w; pub fn f() -> int ={ return w::g(); }')
+    put('volta2.cryo', 'import "volta1.cryo" as v; pub fn g() -> int ={ return v::f(); }')
+    put('scope_mod.cryo', MOD)
 
     print("\n-- the same tree")
     PARSE = tool('_syntax_parse', 'import "parser.cryo"\nparse(read_file(args()[0]));\n')
@@ -353,6 +402,13 @@ try:
                 ACCEPTED, pool.map(selfhosted, ((n + i, DECL + s) for i, (_l, s) in enumerate(ACCEPTED)))):
             check(label, ok, err[-300:])
         n += len(ACCEPTED)
+
+        print("\n-- the builtins written in Cryo")
+        sys.path.insert(0, SELFHOST)
+        import gen_helpers
+        with open(gen_helpers.OUT, encoding='utf-8') as f:
+            check('helpers.cryo is what gen_helpers.py writes', f.read() == gen_helpers.generate(),
+                  'run: python3 selfhost/gen_helpers.py')
 
         print("\n-- not yet, and said so")
         for (label, _s), (ok, _o, err) in zip(

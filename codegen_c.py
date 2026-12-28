@@ -3,6 +3,7 @@
 #  .cryo  ->  .pyro  (Native C, compilable with gcc/clang)
 # ============================================================
 from ast_nodes import *
+from control import branch_type
 from foreign import collect_imports, resolve_library_lang
 from typing import List, Dict, Optional, Set
 
@@ -74,16 +75,26 @@ def opt_base(t: str) -> str:
 
 
 _STRUCT_NAMES: Set[str] = set()
+_ENUM_NAMES: Set[str] = set()       # without data: an int
+
+
+def opt_kind(t: str) -> str:
+    """The scalar an optional of `t` points at."""
+    base = opt_base(t)
+    return 'int' if base in _ENUM_NAMES else base
 
 
 def c_type(t: str) -> str:
     if t and t.endswith('?'):
-        base = t[:-1]
+        base = opt_kind(t)
         if base in _OPT_C:
             return _OPT_C[base]
+        if _is_ref(base):
+            return c_type(base)      # already a pointer: null fits in it
         raise CodeGenError(
             f"optional type '{t}' is not supported in the C backend — only "
-            f"int?, number?, bool? and string? are; use --backend go, node or "
+            f"int?, number?, bool?, string? and those of an enum, a struct, an "
+            f"array or a map are; use --backend go, node or "
             f"pyro.")
     if t and t.startswith('map<'):
         k, v = map_kv(t)
@@ -131,7 +142,10 @@ def elem_type(arr_t: str) -> str:
     # this agrees with them rather than inventing a C-only answer.
     if arr_t == 'string':
         return 'string'
-    return arr_t[:-2] if arr_t.endswith('[]') else 'unknown'
+    if not arr_t.endswith('[]'):
+        return 'unknown'
+    t = arr_t[:-2]                  # `(int?)[]` holds an `int?`
+    return t[1:-1] if t.startswith('(') and t.endswith(')') else t
 
 
 _C_ESCAPES = {'\\': '\\\\', '"': '\\"', '\n': '\\n', '\t': '\\t',
@@ -168,6 +182,7 @@ class TypeEnv:
     def __init__(self):
         self._scopes: List[Dict[str, str]] = [{}]
         self._fns:    Dict[str, str] = {}
+        self._params: Dict[str, List[str]] = {}
         self._structs:Dict[str, Dict[str, str]] = {}
         self._enums:  Set[str] = set()
         self._enum_members: Dict[str, str] = {}   # 12.9: 'A' -> 'E_A'
@@ -183,7 +198,12 @@ class TypeEnv:
                 return s[name]
         return 'unknown'
 
-    def reg_fn(self, name: str, ret: str): self._fns[name] = ret
+    def reg_fn(self, name: str, ret: str, params=()):
+        self._fns[name] = ret
+        self._params[name] = list(params)
+    def fn_param(self, name: str, i: int) -> str:
+        ps = self._params.get(name, ())
+        return ps[i] if i < len(ps) else 'unknown'
     def fn_ret(self, name: str) -> str:    return self._fns.get(name, 'unknown')
 
     def reg_struct(self, name: str, fields: Dict[str, str]):
@@ -235,8 +255,8 @@ class TypeEnv:
             t = self.infer(inner)
             return t[:-1] if t.endswith('?') else t
         if isinstance(node, TernaryExpr):
-            t = self.infer(node.then_value)
-            return t if t != 'unknown' else self.infer(node.else_value)
+            t, e = self.infer(node.then_value), self.infer(node.else_value)
+            return branch_type(t, e) or (t if t != 'unknown' else e)
         if isinstance(node, CallExpr):
             if node.callee in ('to_string', 'input', 'upper', 'lower', 'trim', 'substr',
                                'concat', 'repeat', 'pad_start', 'pad_end', 'replace', 'join',
@@ -302,7 +322,7 @@ class TypeEnv:
 
 def _is_ref(t: str) -> bool:
     """A value that sits in an array slot as a pointer of its own type."""
-    return t in _STRUCT_NAMES or t.endswith('[]') or is_map(t)
+    return t in _STRUCT_NAMES or t.endswith('[]') or is_map(t) or is_optional(t)
 
 
 def _has_try(body) -> bool:
@@ -373,6 +393,7 @@ class CodeGenC:
 
     def generate(self, program: Program) -> str:
         _STRUCT_NAMES.clear()
+        _ENUM_NAMES.clear()
         self._pre_scan(program.statements)
         self._imported_langs = collect_imports(program)
 
@@ -416,12 +437,13 @@ class CodeGenC:
                 pass
             elif isinstance(n, EnumDecl):
                 self.te.reg_enum(n.name)
+                _ENUM_NAMES.add(n.name)
                 for m in n.members:
                     self.te.reg_enum_member(m.name, f"{n.name}_{m.name}")
                     self.te.reg_enum_member(f"{n.name}_{m.name}", f"{n.name}_{m.name}")
             elif isinstance(n, FunctionDecl):
                 ret = n.return_type or 'void'
-                self.te.reg_fn(n.name, ret)
+                self.te.reg_fn(n.name, ret, [pt for pt, _ in n.params])
                 params_c = ', '.join(
                     f"{c_type(pt)} {pn}" for pt, pn in n.params
                 ) or 'void'
@@ -551,7 +573,7 @@ class CodeGenC:
         self._emit()
 
     def _field_value(self, v: Node, t: str) -> str:
-        return self._opt_value(v, t) if is_optional(t) else self._typed(v, t)
+        return self._typed(v, t)
 
     def _local_type(self, t: str) -> str:
         """The C type of a local. In a function with a `try` it is volatile:
@@ -565,6 +587,8 @@ class CodeGenC:
     def _typed(self, node: Node, t: Optional[str]) -> str:
         """`node` as an expression of type `t`, which an array or map literal
         needs: its elements say nothing about `[]` or `{}`."""
+        if is_optional(t):
+            return self._opt_value(node, t)
         if isinstance(node, ArrayLiteral):
             return self._array_value(node, t)
         if isinstance(node, MapLiteral) and t and is_map(t):
@@ -729,8 +753,7 @@ class CodeGenC:
             self._leave(0)
             self._emit("return;")
             return
-        val = (self._opt_value(n.value, ret) if ret and is_optional(ret)
-               else self._typed(n.value, ret))
+        val = self._typed(n.value, ret)
         if self._tries and ret and ret != 'void':
             # Evaluated while the `try` still holds: it may throw.
             tmp = self._frame() + "_r"
@@ -879,22 +902,10 @@ class CodeGenC:
         for case in n.cases:
             for v in case.values:
                 self._emit(f"case {self._expr(v)}:")
-            self._indent += 1
-            self.te.push()
-            for s in case.body: self._gen(s)
-            self.te.pop()
-            if not self._terminates(case.body):
-                self._emit("break;")
-            self._indent -= 1
+            self._case_body(case.body)
         if n.default_body is not None:
             self._emit("default:")
-            self._indent += 1
-            self.te.push()
-            for s in n.default_body: self._gen(s)
-            self.te.pop()
-            if not self._terminates(n.default_body):
-                self._emit("break;")
-            self._indent -= 1
+            self._case_body(n.default_body)
         self._level_tries.pop()
         self._loop_depth -= 1
         self._indent -= 1
@@ -904,6 +915,19 @@ class CodeGenC:
     def _terminates(body: List[Node]) -> bool:
         """True if the block ends with return/break/continue (no fall-through)."""
         return bool(body) and isinstance(body[-1], (Return, Break, Continue))
+
+    def _case_body(self, body: List[Node]):
+        # In braces: C has one scope for the whole switch, so an `r` in two
+        # cases was a redefinition.
+        self._emit("{")
+        self._indent += 1
+        self.te.push()
+        for s in body: self._gen(s)
+        self.te.pop()
+        if not self._terminates(body):
+            self._emit("break;")
+        self._indent -= 1
+        self._emit("}")
 
     def _switch_as_if(self, n: Switch):
         self._fe += 1
@@ -1131,6 +1155,10 @@ class CodeGenC:
             return f"({op}{self._expr(node.operand)})"
 
         if isinstance(node, TernaryExpr):
+            opt = branch_type(self.te.infer(node.then_value), self.te.infer(node.else_value))
+            if opt:
+                a, b = (self._opt_value(v, opt) for v in (node.then_value, node.else_value))
+                return f"({self._expr(node.condition)} ? {a} : {b})"
             return (f"({self._expr(node.condition)} ? "
                     f"{self._expr(node.then_value)} : "
                     f"{self._expr(node.else_value)})")
@@ -1153,6 +1181,8 @@ class CodeGenC:
                     return q
             obj = self._expr(node.obj)
             ot  = self.te.infer(node.obj)
+            if node.field == 'length' and ot == 'string':
+                return f"cryo_str_len({obj})"
             if node.field == 'length':
                 # array length
                 return f"(({obj})->length)"
@@ -1210,7 +1240,7 @@ class CodeGenC:
             # Emitted via a statement expression so `l` is evaluated once —
             # the obvious `(l != NULL ? *l : r)` evaluates it twice, which
             # doubles any side effect in it.
-            base = opt_base(lt)
+            base = opt_kind(lt)
             if is_optional(lt) and base in _OPT_WRAP:
                 ct = c_type(base)
                 return (f"({{ {c_type(lt)} __o = ({l}); "
@@ -1483,7 +1513,8 @@ class CodeGenC:
             return f"cryo_exec({self._expr(args[0])})"
 
         # User-defined function
-        args_str = ', '.join(self._expr(a) for a in args)
+        args_str = ', '.join(self._typed(a, self.te.fn_param(callee, i))
+                             for i, a in enumerate(args))
         return f"{callee}({args_str})"
 
     def _gen_print(self, args: List[Node]) -> str:
@@ -1543,25 +1574,27 @@ class CodeGenC:
         address. `null` and something already optional pass straight through —
         wrapping those would box a pointer inside another pointer.
         """
-        src = self._expr(value)
+        src = self._typed(value, opt_base(declared))
         if not is_optional(declared):
             return src
         if isinstance(value, Literal) and value.kind == 'null':
             return 'NULL'
         if is_optional(self.te.infer(value)):
             return src
-        wrap = _OPT_WRAP.get(opt_base(declared))
+        wrap = _OPT_WRAP.get(opt_kind(declared))
         return f"{wrap}({src})" if wrap else src
 
     def _unwrap(self, node) -> str:
         """`x!` — the value, or abort if it is null."""
         inner = getattr(node, 'operand', None) or getattr(node, 'expr', None)
         t = self.te.infer(inner)
-        fn = _OPT_UNWRAP.get(opt_base(t))
+        if is_optional(t) and _is_ref(opt_base(t)):
+            return f"(({c_type(t)})cryo_unwrap_p({self._expr(inner)}))"
+        fn = _OPT_UNWRAP.get(opt_kind(t))
         if not fn:
             raise CodeGenError(
-                f"'!' (unwrap) needs an optional; this is '{t}'. Only int?, "
-                f"number?, bool? and string? are supported in the C backend.")
+                f"'!' (unwrap) needs an optional, and this is '{t}' in the C "
+                f"backend.")
         return f"{fn}({self._expr(inner)})"
 
     def _to_str(self, expr: str, typ: str) -> str:
@@ -1569,6 +1602,11 @@ class CodeGenC:
         if typ == 'int':    return f"cryo_i64_to_str({expr})"
         if typ == 'number': return f"cryo_f64_to_str({expr})"
         if typ == 'bool':   return f"cryo_bool_to_str({expr})"
+        if is_optional(typ) and opt_kind(typ) in _OPT_C:
+            base = opt_kind(typ)
+            val = '_o' if base == 'string' else '*_o'
+            return (f"({{ {c_type(typ)} _o = ({expr}); "
+                    f"_o ? {self._to_str(val, base)} : \"null\"; }})")
         # 11.27 — printing an array. CryoArray holds raw uint64_t and does not
         # know what is in it, so the ELEMENT TYPE picks the function; the
         # generator is the only place that knows it.

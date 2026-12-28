@@ -936,10 +936,12 @@ class CodeGenNode(LabelledLevels):
                    else f'"assert failed (line {n.line})"')
             self._emit(f'if (!({self._expr(n.condition)})) '
                        f'throw "[Cryo Assert] " + cryoStr({msg});')
-        elif isinstance(n, SafetyBlock):
-            self._block(n.body)   # JS has no 'unsafe'; emits the body
-        elif isinstance(n, Block):
+        elif isinstance(n, (SafetyBlock, Block)):   # JS has no 'unsafe'
+            self._emit('{')
+            self._indent += 1
             self._block(n.body)
+            self._indent -= 1
+            self._emit('}')
         elif isinstance(n, ForeignBlock):
             self._foreign(n)
         elif isinstance(n, CallExpr) and n.callee == 'throw':
@@ -978,11 +980,17 @@ class CodeGenNode(LabelledLevels):
         for c in n.cases:
             for v in c.values:
                 self._emit(f"case {self._expr(v)}:")
+            # `let r` in two cases is one block to JS, and a syntax error
+            own = any(isinstance(x, (VarDecl, ConstDecl)) for x in c.body)
+            if own:
+                self._emit('{')
             self._indent += 1
             self._block(c.body)
             if not self._terminates(c.body):
                 self._emit("break;")
             self._indent -= 1
+            if own:
+                self._emit('}')
         if n.default_body is not None:
             self._emit("default:")
             self._indent += 1

@@ -8,7 +8,7 @@
 #  (The assembly backend remains available for future use.)
 # ============================================================
 from ast_nodes import *
-from control import LEVELS, LabelledLevels
+from control import LEVELS, LabelledLevels, branch_type
 from foreign import collect_imports, resolve_library_lang
 import json
 import math
@@ -173,11 +173,16 @@ def _is_null(node, t: str) -> bool:
     return t == 'null' or (isinstance(node, Literal) and node.kind == 'null')
 
 
+def bare_type(t: str) -> str:
+    """`(int?)`, the element of an `(int?)[]`, is `int?`."""
+    return t[1:-1] if t.startswith('(') and t.endswith(')') else t
+
+
 def elem_type(arr_t: str) -> str:
     if not arr_t:
         return 'unknown'
     if arr_t.endswith('[]'):
-        return arr_t[:-2]
+        return bare_type(arr_t[:-2])
     if is_map(arr_t):                          # value of a map
         return _split_type_pair(arr_t[4:-1])[1]
     return 'unknown'
@@ -255,8 +260,8 @@ class TypeEnv:
         if isinstance(node, UnaryExpr):
             return 'bool' if node.op == '!' else self.infer(node.operand)
         if isinstance(node, TernaryExpr):
-            t = self.infer(node.then_value)
-            return t if t not in ('unknown', 'null') else self.infer(node.else_value)
+            t, e = self.infer(node.then_value), self.infer(node.else_value)
+            return branch_type(t, e) or (t if t not in ('unknown', 'null') else e)
         if isinstance(node, CallExpr):
             builtin = {'sqrt': 'number', 'pow': 'number', 'to_string': 'string',
                        'to_int': 'int', 'to_number': 'number', 'len': 'int',
@@ -1123,6 +1128,10 @@ class CodeGenGo(LabelledLevels):
             H += ["func cryoOrPtr[T any](p *T, d T) T {",
                   "\tif p != nil {", "\t\treturn *p", "\t}",
                   "\treturn d", "}", ""]
+        if 'unwrapref' in self._helpers:
+            H += ["func cryoUnwrapRef[T any](p *T) *T {",
+                  '\tif p == nil { panic("[Cryo Security] unwrap of null value") }',
+                  "\treturn p", "}", ""]
         if 'unwrap' in self._helpers:
             H += ["func cryoUnwrap[T any](p *T) T {",
                   "\tif p == nil {", '\t\tpanic("[Cryo Security] unwrap of null value")', "\t}",
@@ -2503,7 +2512,9 @@ class CodeGenGo(LabelledLevels):
                 self._emit(f"_ = {name}")
             return
 
-        if isinstance(n.value, ArrayLiteral):
+        if isinstance(n.value, (ArrayLiteral, MapLiteral)) and is_optional(vt):
+            bind(self._to_optional(n.value, vt))
+        elif isinstance(n.value, ArrayLiteral):
             bind(self._array_literal(n.value, vt), short=True)
         elif isinstance(n.value, MapLiteral):
             bind(self._map_literal(n.value, vt))
@@ -2536,7 +2547,7 @@ class CodeGenGo(LabelledLevels):
         if base in _STRUCT_NAMES:
             return self._expr(value)
         base_go = go_type(base)
-        inner = self._expr(value)
+        inner = self._expr_typed(value, base)
         if base in ('int', 'number', 'string', 'bool'):
             return f"cryoPtr[{base_go}]({base_go}({inner}))"
         return f"cryoPtr[{base_go}]({inner})"
@@ -2563,9 +2574,13 @@ class CodeGenGo(LabelledLevels):
         if self._safe_mode and self.te.infer(n.obj).endswith('[]'):
             self._helpers.add('index')
             self._emit(f"cryoSetIndex({self._expr(n.obj)}, "
-                       f"{self._expr(n.index)}, {self._expr(n.value)})")
+                       f"{self._expr(n.index)}, {self._element(n)})")
             return
-        self._emit(f"{self._expr(n.obj)}[{self._expr(n.index)}] = {self._expr(n.value)}")
+        self._emit(f"{self._expr(n.obj)}[{self._expr(n.index)}] = {self._element(n)}")
+
+    def _element(self, n: IndexAssignment) -> str:
+        et = elem_type(self.te.infer(n.obj))
+        return self._expr(n.value) if et == 'unknown' else self._expr_typed(n.value, et)
 
     def _field_assign(self, n: FieldAssignment):
         ot = self.te.infer(n.obj)
@@ -2947,6 +2962,8 @@ class CodeGenGo(LabelledLevels):
         """Expression with knowledge of the target type (handles null)."""
         if isinstance(node, Literal) and node.kind == 'null':
             return zero_value(target)
+        if target and is_optional(target):      # an argument, an element, a field
+            return self._to_optional(node, target)
         # A literal takes its type from the slot it lands in. Through plain
         # _expr, `xs = [];` on a `string[]` came out as `xs = []any{}` and Go
         # refused the assignment; the same held for a literal argument.
@@ -3091,7 +3108,7 @@ class CodeGenGo(LabelledLevels):
                 elif isinstance(v, MapLiteral):
                     v_code = self._map_literal(v, f_type)
                 else:
-                    v_code = self._expr(v)
+                    v_code = self._expr_typed(v, f_type) if f_type else self._expr(v)
                 fields_code.append(f"{go_field(k)}: {v_code}")
             prefix = "&" if node.struct_name in _STRUCT_NAMES else ""
             return f"{prefix}{gid(node.struct_name)}{{{', '.join(fields_code)}}}"
@@ -3102,8 +3119,11 @@ class CodeGenGo(LabelledLevels):
         if isinstance(node, UnwrapExpr):
             ot = self.te.infer(node.operand)
             if is_optional(ot) and ot[:-1] in _STRUCT_NAMES:
-                self._helpers.add('unwrap')
-                return f"cryoUnwrap[*({gid(ot[:-1])})](&({self._expr(node.operand)}))"
+                self._helpers.add('unwrapref')
+                return f"cryoUnwrapRef({self._expr(node.operand)})"
+            if node.proven and (ot.endswith('[]?') or is_map(ot[:-1])):
+                # `xs.push(1)` assigns to it, so it has to be a place
+                return f"(*{self._expr(node.operand)})"
             self._helpers.add('unwrap')
             return f"cryoUnwrap({self._expr(node.operand)})"
 
@@ -3186,8 +3206,11 @@ class CodeGenGo(LabelledLevels):
 
     def _map_literal(self, node: MapLiteral, map_type: Optional[str]) -> str:
         if map_type and is_map(map_type):
-            gt = go_type(map_type)
-        elif node.pairs and all(self.te.infer(k) == 'string' for k, _v in node.pairs):
+            kt, vt = map_key_type(map_type), elem_type(map_type)
+            pairs = ', '.join(f"{self._expr_typed(k, kt)}: {self._expr_typed(v, vt)}"
+                              for k, v in node.pairs)
+            return f"{go_type(map_type)}{{{pairs}}}"
+        if node.pairs and all(self.te.infer(k) == 'string' for k, _v in node.pairs):
             gt = "map[string]any"
         else:
             gt = "map[any]any"   # no target type: generic fallback
@@ -3370,6 +3393,11 @@ class CodeGenGo(LabelledLevels):
         t = self.te.infer(node.then_value)
         gt = go_type(t) if t not in ('unknown', 'null', 'array') else 'any'
         cond = self._expr(node.condition)
+        opt = branch_type(t, self.te.infer(node.else_value))
+        if opt:
+            gt = go_type(opt)
+            a, b = (self._to_optional(v, opt) for v in (node.then_value, node.else_value))
+            return f"func() {gt} {{ if {cond} {{ return {a} }}; return {b} }}()"
         a = self._expr(node.then_value)
         b = self._expr(node.else_value)
         return f"func() {gt} {{ if {cond} {{ return {a} }}; return {b} }}()"
@@ -3995,7 +4023,9 @@ class CodeGenGo(LabelledLevels):
         """Call in statement position (handles push -> append)."""
         if isinstance(node, MethodCallExpr) and node.method == 'push':
             obj = self._expr(node.obj)
-            arg = self._expr(node.args[0]) if node.args else 'nil'
+            et = elem_type(self.te.infer(node.obj))
+            arg = ('nil' if not node.args else self._expr(node.args[0])
+                   if et == 'unknown' else self._expr_typed(node.args[0], et))
             return f"{obj} = append({obj}, {arg})"
         return self._expr(node)
 

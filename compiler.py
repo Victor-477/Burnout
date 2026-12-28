@@ -42,6 +42,7 @@ from planner      import plan_compilation, format_plan, build_pass_schedule, pro
 from modules      import resolve_modules, ModuleError           # CRYO
 import modules                                                  # CRYO (11.23 cache hooks)
 from semantic     import check as semantic_check, SemanticError  # CRYO
+from typecheck    import unwrap_narrowed                         # CRYO
 from generics     import monomorphize                             # CRYO
 from traits       import lower_traits                             # CRYO
 from optimize     import optimize as optimize_ast              # CRYO (11.21)
@@ -332,6 +333,8 @@ def _compile_resolved(ast, backend: str, safe: bool, abi: str,
     ast = lower_traits(ast)
     semantic_check(ast, source, path)   # variable/function/arity/break —
                           # so an error names what was written
+    if backend in ('go', 'c', 'cpp', 'csharp'):
+        unwrap_narrowed(ast)    # `if (x != null) { x * 2 }`: an int? is a pointer there
     verify_foreign(ast)   # foreign blocks/libraries require `import >Lang<`
     vm_only = missing_capabilities(ast, backend)[0] & {'db', 'cert'}
     if vm_only and backend not in ('llm', 'prompt', 'frontend'):

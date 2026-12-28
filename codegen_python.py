@@ -18,6 +18,7 @@ import math
 from typing import Dict, List, Optional, Set, Tuple
 
 from control import LOOPS
+from scopes import separate
 from ast_nodes import (
     variant_tag,
     Program, Node, FunctionDecl, StructDecl, ImplDecl, EnumDecl, ConstDecl,
@@ -1260,6 +1261,7 @@ class CodeGenPython:
         return 'None'
 
     def generate(self, program: Program) -> str:
+        separate(program)       # Python has no block scope
         prelude = _RUNTIME_PRELUDE.replace('__SANDBOX__', 'True' if self.sandbox else 'False')
 
         # Pass 1: collect functions, enums, module-level vars
