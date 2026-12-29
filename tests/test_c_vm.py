@@ -50,7 +50,7 @@ def compile_c_vm():
     # all of them: 11.25 put the debugger and profiler in their own .go files
     go_build = ["go", "build", "-o", GO_VM] + sorted(
         glob.glob(os.path.join(_root, "Pyro", "vm", "*.go")))
-    res_go = subprocess.run(go_build, capture_output=True, text=True,
+    res_go = subprocess.run(go_build, capture_output=True, text=True, encoding='utf-8', errors='replace',
                             cwd=os.path.join(_root, "Pyro", "vm"))    # where go.mod is
     if res_go.returncode != 0:
         print("Go VM compilation error:")
@@ -63,7 +63,7 @@ def compile_c_vm():
         sys.exit(0)
     cmd, use_shell = built
     print(f"Compiling C VM ({cmd if use_shell else cmd[0]})...")
-    res = subprocess.run(cmd, shell=use_shell, capture_output=True, text=True)
+    res = subprocess.run(cmd, shell=use_shell, capture_output=True, text=True, encoding='utf-8', errors='replace')
     if res.returncode != 0:
         print("C VM compilation error:")
         print(res.stdout)
@@ -73,7 +73,7 @@ def compile_c_vm():
 
 def run_command(args, stdin=""):
     try:
-        res = subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=5)
+        res = subprocess.run(args, input=stdin, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5)
         return res.returncode, res.stdout, res.stderr
     except subprocess.TimeoutExpired:
         return -999, "", "Timeout"

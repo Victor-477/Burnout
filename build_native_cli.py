@@ -11,6 +11,7 @@
 #  disassembles, and bundles standalone native Cryo executables
 #  using ONLY Cryo + the embedded Pyro VM!
 # ============================================================
+import glob
 import os
 import shutil
 import subprocess
@@ -26,32 +27,31 @@ for _p in (CRYO_DIR, HERE):
 
 import bundle as _bundle
 import compiler as _compiler
+import vmbuild
 
 
 def _build_stripped_vm(build_dir: str) -> str:
     """Build a lightweight stripped Pyro VM (`-trimpath -ldflags=-s -w`).
 
     Stripping DWARF and symbol tables cuts the standalone Burnout executable
-    size by ~30-35% (~10.4 MB -> ~6.8 MB) with zero runtime overhead.
+    size by ~30-35% (~17 MB -> ~12 MB) with zero runtime overhead.
     """
     ext = '.exe' if os.name == 'nt' else ''
     rel_vm = os.path.join(build_dir, 'pyrovm_release' + ext)
     vm_src_dir = os.path.join(ROOT, 'Pyro', 'vm')
-    vm_main = os.path.join(vm_src_dir, 'main.go')
+    srcs = sorted(f for f in glob.glob(os.path.join(vm_src_dir, '*.go'))
+                  if not f.endswith('_test.go'))
     go_bin = shutil.which('go')
-    if go_bin and os.path.isfile(vm_main):
-        needs_build = (not os.path.isfile(rel_vm)) or (
-            os.path.getmtime(vm_main) > os.path.getmtime(rel_vm)
-        )
-        if needs_build:
-            r = subprocess.run(
-                [go_bin, 'build', '-trimpath', '-ldflags=-s -w', '-o', rel_vm, '.'],
-                cwd=vm_src_dir, capture_output=True, text=True, errors='replace', timeout=120,
-            )
-            if r.returncode == 0 and os.path.isfile(rel_vm):
-                return rel_vm
-        else:
+    if go_bin and srcs:
+        if (os.path.isfile(rel_vm)
+                and os.path.getmtime(rel_vm) >= max(map(os.path.getmtime, srcs))):
             return rel_vm
+        r = vmbuild.build(go_bin, srcs, rel_vm, vm_src_dir,
+                          extra=('-trimpath', '-ldflags=-s -w'))
+        if r.returncode == 0 and os.path.isfile(rel_vm):
+            return rel_vm
+        print("[build-self] go build of the Pyro VM failed:\n"
+              + (r.stderr or '').strip(), file=sys.stderr)
     return ""
 
 
@@ -107,7 +107,7 @@ def build_native_cli(out_exe: str = None, vm_path: str = None,
         stage2_pyro = os.path.join(build_dir, 'pyroc_stage2.pyro')
         r = subprocess.run(
             [out_exe, 'build', src_path, '-o', stage2_pyro, '--no-cache'],
-            capture_output=True, text=True, errors='replace', timeout=120,
+            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120,
         )
         if r.returncode != 0 or not os.path.isfile(stage2_pyro):
             raise SystemExit(

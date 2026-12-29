@@ -228,11 +228,12 @@ def main():
         check("the self-hosted compiler keeps non-ASCII literals, and `>>` in a type",
               got == ['Olá, ação €😀', '4', '5', '16'], str(got))
         print("\n── the library's own suites ──")
+        suites = len([f for f in os.listdir(os.path.join(FRONT, 'lib', 'tests')) if f.endswith('_test.cryo')])
         for (name, be), job in jobs.items():
             if name == 'suite':
                 rc, out, err = job.result()
                 check(f"{be}: every suite in Cryo/lib/tests passes",
-                      rc == 0 and out.count(', 0 failed') == 2, (out + err)[-900:])
+                      rc == 0 and out.count(', 0 failed') == suites, (out + err)[-900:])
         print("\n── what writing it found ──")
         for (name, be), job in jobs.items():
             if name != 'suite':

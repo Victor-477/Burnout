@@ -19,7 +19,7 @@ C_VM = os.path.join(_root, "Pyro", "vm", "pyrovm.exe")
 
 def run_cmd(args, stdin=""):
     try:
-        res = subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=10)
+        res = subprocess.run(args, input=stdin, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=10)
         return res.returncode, res.stdout, res.stderr
     except subprocess.TimeoutExpired:
         return -999, "", "Timeout"

@@ -102,7 +102,7 @@ def build(src, work, name):
     exe = os.path.join(work, name + ('.exe' if sys.platform == 'win32' else ''))
     p = subprocess.run([sys.executable, CRYOC, cf, '--backend', 'go',
                         '-o', os.path.join(work, name + '.go'), '--no-banner'],
-                       capture_output=True, text=True, timeout=300,
+                       capture_output=True, text=True, encoding='utf-8', timeout=300,
                        errors='replace')
     return p.returncode, (p.stdout + p.stderr), exe
 
@@ -116,7 +116,7 @@ def run_timed(exe, url, timeout=120):
         env.pop('CRYO_LLM_URL', None)
     start = time.time()
     p = subprocess.Popen([exe], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         text=True, env=env, bufsize=1)
+                         text=True, encoding='utf-8', errors='replace', env=env, bufsize=1)
     stamped = []
     for line in p.stdout:
         stamped.append((time.time() - start, line.rstrip('\r\n')))
@@ -286,7 +286,7 @@ def test_other_backends(work):
             f.write(LOOP)
         p = subprocess.run([sys.executable, CRYOC, cf, '--backend', backend,
                             '-o', os.path.join(work, 'x.out'), '--no-banner'],
-                           capture_output=True, text=True, timeout=180,
+                           capture_output=True, text=True, encoding='utf-8', timeout=180,
                            errors='replace')
         log = p.stdout + p.stderr
         check(f"{backend} reports it and names the backend to use",

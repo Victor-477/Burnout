@@ -286,7 +286,7 @@ print(to_string(arr[10]));
     pyrovm_cpp = os.path.join(ROOT, 'build', 'pyrovm_cpp.exe' if sys.platform == 'win32' else 'pyrovm_cpp')
     test_pyro = os.path.join(ROOT, 'build', 'test_phase12.pyro')
     if os.path.isfile(pyrovm_cpp) and os.path.isfile(test_pyro):
-        r = subprocess.run([pyrovm_cpp, test_pyro], capture_output=True, text=True)
+        r = subprocess.run([pyrovm_cpp, test_pyro], capture_output=True, text=True, encoding='utf-8', errors='replace')
         check("cpp VM: execute test_phase12.pyro cleanly (12.14)",
               r.returncode == 0,
               f"rc={r.returncode}, out={r.stdout}, err={r.stderr}")
@@ -296,7 +296,7 @@ print(to_string(arr[10]));
     # 12.15: C# Pyro VM execution
     pyrovm_cs = os.path.join(ROOT, 'build', 'pyrovm_cs.exe' if sys.platform == 'win32' else 'pyrovm_cs')
     if os.path.isfile(pyrovm_cs) and os.path.isfile(test_pyro):
-        r = subprocess.run([pyrovm_cs, test_pyro], capture_output=True, text=True)
+        r = subprocess.run([pyrovm_cs, test_pyro], capture_output=True, text=True, encoding='utf-8', errors='replace')
         check("csharp VM: execute test_phase12.pyro cleanly (12.15)",
               r.returncode == 0,
               f"rc={r.returncode}, out={r.stdout}, err={r.stderr}")
@@ -309,7 +309,7 @@ print(to_string(arr[10]));
     import compiler as _compiler
     _has_cxx = _compiler.find_cxx()[0] is not None
     r_cpp = subprocess.run([sys.executable, CRYOC, 'test', test_cryo, '--backend', 'cpp'],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace')
     if _has_cxx:
         check("testrunner: cryoc test on --backend cpp (12.16)",
               r_cpp.returncode == 0 and "4 passed, 0 failed" in r_cpp.stdout,
@@ -320,7 +320,7 @@ print(to_string(arr[10]));
               f"rc={r_cpp.returncode}, out={r_cpp.stdout}, err={r_cpp.stderr}")
 
     r_cs = subprocess.run([sys.executable, CRYOC, 'test', test_cryo, '--backend', 'csharp'],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding='utf-8', errors='replace')
     check("testrunner: cryoc test on --backend csharp (12.16)",
           r_cs.returncode == 0 and "4 passed, 0 failed" in r_cs.stdout,
           f"rc={r_cs.returncode}, out={r_cs.stdout}, err={r_cs.stderr}")
@@ -329,7 +329,7 @@ print(to_string(arr[10]));
     embed_csproj = os.path.join(ROOT, 'Cryo', 'examples', 'embedding', 'embed_csharp.csproj')
     if shutil.which('dotnet') and os.path.isfile(embed_csproj):
         r_embed = subprocess.run(['dotnet', 'run', '--project', embed_csproj],
-                                 capture_output=True, text=True, cwd=ROOT)
+                                 capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT)
         check("embed: C# embedding library executes Cryo source (12.17)",
               r_embed.returncode == 0 and "42" in r_embed.stdout and "Eval executed cleanly" in r_embed.stdout,
               f"rc={r_embed.returncode}, out={r_embed.stdout}, err={r_embed.stderr}")

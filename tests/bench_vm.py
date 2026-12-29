@@ -113,7 +113,7 @@ def build_vms(verbose=True):
     # live beside main.go, and naming only main.go stopped compiling
     r = subprocess.run(['go', 'build', '-o', GO_VM]
                        + sorted(glob.glob(os.path.join(VMDIR, '*.go'))),
-                       capture_output=True, text=True, cwd=VMDIR)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=VMDIR)
     go_ok = r.returncode == 0
     if verbose:
         print("ok" if go_ok else "FAILED\n" + r.stderr[-400:])
@@ -128,7 +128,7 @@ def build_vms(verbose=True):
         libs = ['-lws2_32'] if sys.platform == 'win32' else ['-lm']
         r = subprocess.run([cc, '-O2', '-std=c11', '-finput-charset=UTF-8',
                             '-fexec-charset=UTF-8', '-o', C_VM] + src + libs,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace')
         c_ok = r.returncode == 0
         if verbose:
             print("ok" if c_ok else "FAILED\n" + r.stderr[-400:])
@@ -144,7 +144,7 @@ def compile_program(src, work, name):
     out = os.path.join(work, name + '.pyro')
     r = subprocess.run([sys.executable, CRYOC, cf, '--backend', 'pyro',
                         '-o', out, '--no-banner'],
-                       capture_output=True, text=True, timeout=300)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300)
     return out if r.returncode == 0 and os.path.isfile(out) else None
 
 

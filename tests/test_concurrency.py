@@ -214,7 +214,7 @@ def main():
     _rc, _l, solo = build('sleep(300);\nprint("done");\n', 'pyro', 'solo')
     if os.path.isfile(vm):
         t0 = time.perf_counter()
-        p = subprocess.run([vm, solo], capture_output=True, text=True, timeout=120)
+        p = subprocess.run([vm, solo], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
         el = (time.perf_counter() - t0) * 1000
         check("a lone sleep still sleeps", el > 250 and 'done' in (p.stdout or ''),
               f"{el:.0f}ms")

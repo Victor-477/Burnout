@@ -200,7 +200,7 @@ def test_strict_gate(tmp):
         return subprocess.run(
             [sys.executable, CRYOC, path, '--backend', 'pyro',
              '-o', path.replace('.cryo', '.pyro'), '--no-banner', *flags],
-            capture_output=True, text=True, timeout=120).returncode
+            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120).returncode
 
     check("--strict exits 2 on a HIGH finding", code(unsafe, '--strict') == 2)
     check("--strict exits 2 with --audit too",

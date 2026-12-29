@@ -61,7 +61,7 @@ def compile_to_pyro(src, work, name='prog.pyro'):
     out_path = os.path.join(work, name)
     r = subprocess.run([sys.executable, CRYOC, src_path, '--backend', 'pyro',
                         '-o', out_path, '--no-banner'],
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
     if r.returncode != 0 or not os.path.isfile(out_path):
         return None, (r.stdout + r.stderr)
     return out_path, ''
@@ -138,7 +138,7 @@ def main():
             with open(test_src, 'w', encoding='utf-8') as f:
                 f.write('int a = 12; int b = 30; print(a + b);')
             r_sh = subprocess.run([GO_VM, pyroc_pyro, test_src, test_out],
-                                  capture_output=True, text=True, timeout=60)
+                                  capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
             if r_sh.returncode == 0 and os.path.isfile(test_out):
                 rc_run, out_run = run_vm(GO_VM, test_out)
                 check("self-hosted pyroc compiles Cryo and executes on VM",
@@ -193,12 +193,12 @@ def main():
 
         # pyro run
         r_run = subprocess.run([sys.executable, PYRO, 'run', cli_src, '--vm'],
-                               capture_output=True, text=True, timeout=60)
+                               capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
         check("pyro run --vm executes source", r_run.returncode == 0 and r_run.stdout.strip() == '30')
 
         # pyro c
         r_c = subprocess.run([sys.executable, PYRO, 'c', cli_src],
-                             capture_output=True, text=True, timeout=60)
+                             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
         check("pyro c emits AOT C source", r_c.returncode == 0 and "int main(" in r_c.stdout)
 
         # pyro test
@@ -206,13 +206,13 @@ def main():
         with open(cli_test_src, 'w', encoding='utf-8') as f:
             f.write('test fn t_cli() ={ assert(1 == 1, "cli test"); }')
         r_test = subprocess.run([sys.executable, PYRO, 'test', cli_test_src],
-                                capture_output=True, text=True, timeout=60)
+                                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
         check("pyro test runs test suite", r_test.returncode == 0 and "1 passed, 0 failed" in r_test.stdout)
 
         # pyro repl
         r_repl = subprocess.run([sys.executable, PYRO, 'repl'],
                                 input='print("repl ok");\n:quit\n',
-                                capture_output=True, text=True, timeout=60)
+                                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
         check("pyro repl executes input interactively", r_repl.returncode == 0 and "repl ok" in r_repl.stdout)
 
     finally:

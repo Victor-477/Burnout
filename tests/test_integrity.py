@@ -65,7 +65,7 @@ def build(work, src, out, extra=(), cwd=None):
         f.write(src)
     r = subprocess.run([sys.executable, CRYOC, p, '--backend', 'pyro',
                         '-o', out, '--no-banner', '--no-cache', *extra],
-                       capture_output=True, text=True, timeout=900, cwd=cwd)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=900, cwd=cwd)
     return r
 
 
@@ -77,7 +77,7 @@ def run_vm(pyro, key=None, keyfile=None):
         env['PYRO_KEY'] = key
     if keyfile:
         env['PYRO_KEY_FILE'] = keyfile
-    r = subprocess.run([VM, pyro], capture_output=True, text=True,
+    r = subprocess.run([VM, pyro], capture_output=True, text=True, encoding='utf-8', errors='replace',
                        timeout=300, env=env)
     return r.returncode, r.stdout.replace('\r\n', '\n'), r.stderr
 
@@ -284,7 +284,7 @@ with open(p, 'w', encoding='utf-8') as f:
 
 def cached_build(out, extra=()):
     subprocess.run([sys.executable, CRYOC, p, '--backend', 'pyro', '-o', out,
-                    '--no-banner', *extra], capture_output=True, text=True,
+                    '--no-banner', *extra], capture_output=True, text=True, encoding='utf-8', errors='replace',
                    timeout=900)
     return open(out, 'rb').read()
 
