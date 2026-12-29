@@ -42,6 +42,7 @@ REFUSED = [
     ('statements in an `if` value', 'int x = if (true) { print(1); 1 } else { 2 };', ['single expression']),
     ('fields_of something else', 'print(fields_of(3));', ['struct']),
     ('members_of an enum with data', 'print(members_of(Res));', ["'Res'"]),
+    ('a try whose catch only goes on', 'fn f() -> int ={ try { return 1; } catch (string e) { } }', ["'f'"]),
     ('an alias of itself', 'type A = B; type B = A; A x = 1;', ['A', 'B', 'itself']),
 ]
 
@@ -56,6 +57,10 @@ ACCEPTED = [
     ('any takes anything', 'any a = 1; a = "b"; print(a);'),
     ('an empty literal fits', 'int[] a = []; map<string, Op> m = {}; print(len(a));'),
     ('a field left out has its zero', 'Op o = Op { id: 1 }; print(o.nome);'),
+    ('a check at module level narrows what follows', 'int? x = talvez(1); if (x == null) { throw("x"); } int y = x; print(y);'),
+    ('a value just given is not null', 'int? x = 10; int y = x; print(y);'),
+    ('a compound assignment after a null check', 'int? x = talvez(1); if (x != null) { x += 1; print(x); }'),
+    ('an empty case goes on into the next', 'fn f(int x) -> int ={ switch (x) { case 1: case 2: return 1; default: return 2; } } print(f(1));'),
     ('`type` is still a name', 'string type = "a"; print(type);'),
 ]
 
@@ -258,6 +263,22 @@ print(half<int>(7)); print(half<number>(7));
 Duo<int> d = Duo<int>{ a: Box<int>{ v: 8 }, bs: [Box<int>{ v: 1 }] }; print(d.bs[0].v + d.a.v);
 int k = 20; print(k >> 2);
 ''', '7\n9\n4\n5\n3\n3.5\n9\n5'),
+
+    # The VM read null, node threw, go and c++ did not compile.
+    ('a map is walked by its keys', ALL, '''
+map<string,int> m = {"a": 1, "b": 2};
+fn junta(map<string,int> x) -> string ={ string s = ""; for (string k in x) { s = s + k; } return s; }
+print(junta(m)); for (string k in m) { print(m[k]); } int n = 0; for (string k in keys(m)) { n++; } print(n);
+''', 'ab\n1\n2\n2'),
+
+    # The parser moves a comprehension to a function of its own, which was left
+    # out when the generic one around it was copied: "unknown type 'T'".
+    ('a comprehension that names a type parameter', NO_C, '''
+fn mapa<T,U>(T[] xs, fn(T)->U f) -> U[] ={ return [f(x) for T x in xs]; }
+fn chaves<K>(map<K,int> m) -> K[] ={ return [k for K k in m]; }
+print(mapa<int,string>([1, 2], (int a) => "n${a}")[1]); print(mapa<number,number>([1, 2.5], (number a) => a * 2)[0]);
+print(chaves<string>({"q": 4})[0]); print(mapa<int,fn(int)->int>([3], (int a) => (int b) => a + b)[0](4));
+''', 'n2\n2\nq\n7'),
 
     ('return, break and continue out of a try', ALL, '''
 fn a(int n) -> int ={

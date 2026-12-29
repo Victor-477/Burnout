@@ -23,6 +23,7 @@
 #  that works beats one naming a type the programmer never wrote.
 # ============================================================
 from ast_nodes import *
+from control import branch_type
 from foreign import collect_imports, resolve_library_lang
 from typing import List, Dict, Set
 
@@ -87,7 +88,8 @@ def elem_type(t: str) -> str:
     if not t:
         return 'unknown'
     if t.endswith('[]'):
-        return t[:-2]
+        t = t[:-2]                  # `(int?)[]` holds an `int?`
+        return t[1:-1] if t.startswith('(') and t.endswith(')') else t
     if is_map(t):
         return map_kv(t)[1]
     return 'unknown'
@@ -257,8 +259,8 @@ class TypeEnv:
             t = self.infer(inner)
             return t[:-1] if t.endswith('?') else t
         if isinstance(node, TernaryExpr):
-            t = self.infer(node.then_value)
-            return t if t not in ('unknown', 'null') else self.infer(node.else_value)
+            t, e = self.infer(node.then_value), self.infer(node.else_value)
+            return branch_type(t, e) or (t if t not in ('unknown', 'null') else e)
         if isinstance(node, CallExpr):
             c = node.callee
             if c in ('to_string', 'input', 'upper', 'lower', 'trim', 'substr',
@@ -784,7 +786,8 @@ class CodeGenCSharp:
 
     def _index_assign(self, n: IndexAssignment):
         ot = self.te.infer(n.obj)
-        obj, idx, val = self._expr(n.obj), self._expr(n.index), self._expr(n.value)
+        obj, idx = self._expr(n.obj), self._expr(n.index)
+        val = self._expr_typed(n.value, elem_type(ot))
         if is_map(ot):
             self._emit(f"{obj}[{idx}] = {val};")
         else:
@@ -870,7 +873,7 @@ class CodeGenCSharp:
         if isinstance(node, MapLiteral) and not node.pairs and target:
             return f"new {cs_type(target)}()"
         if isinstance(node, ArrayLiteral) and target and target.endswith('[]'):
-            et = target[:-2]
+            et = elem_type(target)
             items = ', '.join(self._expr_typed(x, et) for x in node.elements)
             return f"new {cs_type(target)} {{ {items} }}"
         if isinstance(node, MapLiteral) and target and is_map(target):
@@ -918,6 +921,10 @@ class CodeGenCSharp:
             return f"({node.op}{self._expr(node.operand)})"
 
         if isinstance(node, TernaryExpr):
+            opt = branch_type(self.te.infer(node.then_value), self.te.infer(node.else_value))
+            if opt:
+                a, b = (self._expr_typed(v, opt) for v in (node.then_value, node.else_value))
+                return f"({self._truthy(node.condition)} ? ({cs_type(opt)})({a}) : {b})"
             return (f"({self._truthy(node.condition)} ? "
                     f"{self._expr(node.then_value)} : "
                     f"{self._expr(node.else_value)})")
@@ -926,6 +933,8 @@ class CodeGenCSharp:
             inner = getattr(node, 'operand', None) or getattr(node, 'expr', None)
             t = self.te.infer(inner)
             base = opt_base(t)
+            if is_optional(t) and base not in _OPT_CS:
+                return f"Cryo.UnwrapR({self._expr(inner)})"     # a reference already
             if base == 'string' or not is_optional(t):
                 return f"Cryo.UnwrapS({self._expr(inner)})"
             return f"Cryo.Unwrap({self._expr(inner)})"
@@ -1063,7 +1072,7 @@ class CodeGenCSharp:
     def _method(self, node: MethodCallExpr) -> str:
         obj = self._expr(node.obj)
         if node.method == 'push':
-            return f"{obj}.Add({self._expr(node.args[0])})"
+            return f"{obj}.Add({self._expr_typed(node.args[0], elem_type(self.te.infer(node.obj)))})"
         ot = self.te.infer(node.obj)
         self._err(f"method '.{node.method}()' on a value of type '{ot}' is not "
                   f"supported in the C# backend; use --backend go, node or pyro.")

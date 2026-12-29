@@ -483,6 +483,7 @@ int64_t cryo_unwrap_i(int64_t* p) { if (!p) _cryo_unwrap_null(); return *p; }
 double  cryo_unwrap_f(double* p)  { if (!p) _cryo_unwrap_null(); return *p; }
 bool    cryo_unwrap_b(bool* p)    { if (!p) _cryo_unwrap_null(); return *p; }
 char*   cryo_unwrap_s(char* p)    { if (!p) _cryo_unwrap_null(); return p; }
+void*   cryo_unwrap_p(void* p)    { if (!p) _cryo_unwrap_null(); return p; }
 
 static inline int64_t _cryo_utf8_step(const char* s, int64_t len, int64_t pos) {
     unsigned char c = (unsigned char)s[pos];

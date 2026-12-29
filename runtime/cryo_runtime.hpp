@@ -303,6 +303,14 @@ template <class T> T unwrap(const std::shared_ptr<T>& p) {
     return *p;
 }
 
+// A struct, an array and a map are handles already, so `T?` is the same handle
+// and may be empty.
+template <class H> H present(const H& h) {
+    if (!h) fault("[Cryo Security] unwrap of null value");
+    return h;
+}
+template <class H> H first(const H& a, const H& b) { return a ? a : b; }
+
 template <class T> std::shared_ptr<T> opt(const T& v) {
     return std::make_shared<T>(v);
 }

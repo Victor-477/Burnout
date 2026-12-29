@@ -7,7 +7,8 @@
 #    1. parser.cryo gives the tree the reference parser gives;
 #    2. programs compiled by the self-hosted compiler print what the reference's
 #       print, the ones of test_language_wave.py among them;
-#    3. what the syntax does not allow is refused, with the reference's words;
+#    3. what the language does not allow is refused, with the reference's words
+#       (test_selfhost_types.py goes through the type rules);
 #    4. what this compiler cannot do yet is REFUSED, never built into a
 #       different program.
 # ============================================================
@@ -36,6 +37,7 @@ SELFHOST = os.path.join(ROOT, 'cryo', 'selfhost')
 VM = os.path.join(ROOT, 'build', 'pyrovm.exe' if sys.platform == 'win32' else 'pyrovm')
 
 from selfhost_ast import reference_ast                                  # noqa: E402
+from scope_programs import MOD, ACROSS, HIDING, PLAIN                      # noqa: E402
 from wave_programs import ACCEPTED, DECL, MODULES, REFUSED, RUN         # noqa: E402
 
 _passed = _failed = 0
@@ -79,6 +81,50 @@ SHAPES = [
 
 # (what it shows, program). The reference's output is the expected one.
 PROGRAMS = [
+    ('one name, several variables', HIDING),
+    ('one name, several variables, without lambdas', PLAIN),
+    ("a module's own names, block by block", ACROSS),
+    ('the same names in two modules',
+     'import "outro.cryo" as g; import "outro2.cryo" as h; fn s() -> int ={ return 3; } print("${g::d()} ${h::d()} ${s()}");'),
+    ('a type in parentheses', '''fn f((int?)[] v) -> (int?)[] ={ return v; } struct S { (int?)[] a; }
+fn g((fn(int)->int)[] v) -> int ={ return v[0](4); } (int?)[] q; q = f([1, null]); print(q);
+if (len(q) > 1) { (string?)[][] w = [["a", null], []]; print(w); } S s = S { a: q }; print(len(s.a));
+map<string,(int?)[]> m = {}; m["a"] = [null]; print(m); (fn(int)->int)[] fs = [(int x) => x + 1]; print(fs[0](2) + g(fs));
+int soma = 0; for (int? o in q) { if (o != null) { soma += o; } } print(soma);'''),
+    ('slices', 'int[] a = [1, 2, 3, 4]; print(a[0..2]); print(a[1..]); print(a[..=2]); print("abcdef"[2..4]); string s = "xyz"; print(s[1..]);'),
+    ('spreads', '''int[] a = [1, 2]; int[] b = [0, ...a, 3, ...a]; print(b); int[] c = [...a]; c.push(9); print(a);
+map<string,int> m = {"a": 1}; map<string,int> n = {"z": 0, ...m, "b": 2, "a": 5}; print(n); map<string,int> q = {...m}; q["w"] = 1; print(m);'''),
+    ('an array with a comma missing', 'print(["a" "b"]);'),
+    ('a range as a value', 'int[] r = 0..4; print(r); print(1..=3);'),
+    ('pipes', '''fn add(int a, int b = 5) -> int ={ return a + b; }
+print(10 |> add() |> add(1) |> add); print(5 |> (int x) => x * x |> add(1)); print("  a " |> trim |> len);
+print(("42" |> parse_int) ?? 0); print("ab" |> capitalize |> pad_start(5, "."));
+print([3, 1, 2] |> filter((int x) => x > 1) |> map((int x) => x * 2));'''),
+    ('comprehensions', '''int k = 10; print([x * 2 for x in [1, 2, 3] if x > 1]); print([x + k for (int x in 0..3)]);
+map<string,int> m = {s: len(s) for s in ["a", "bb"]}; print(m); print([i * v for (i, v in enumerate([5, 6]))]);'''),
+    ('loops over two names', '''for (i, x in enumerate(["a", "b"])) { print("${i}${x}"); }
+map<string,int> m = {"q": 4}; for (string k, int v in m) { print("${k}${v}"); } for (k, v in pairs(m)) { print(k); }
+fn f() -> int ={ for (k, v in {"a": 1, "b": 2}) { if (v == 2) { return v; } } return 0; } print(f());'''),
+    ('lambdas', '''fn mk(int n) -> fn(int)->fn(int)->int ={ int k = n * 2; return (int x) => (int y) => x + y + k; } print(mk(1)(2)(3));
+fn(string)->string h = (string s) => { string t = upper(s); return t + "!"; }; print(h("a"));
+struct P { int a; fn(int)->int f; } int w = 3; P p = P { a: 1, f: (int x) => x * w }; print(p.f(5));
+int z = 5; fn(int)->int g = (int x) => x + z; z = 7; print(g(1)); const string A = "a" + "b"; fn()->string q = () => A; print(q());'''),
+    ('functions that take one', '''int[] xs = [3, 1, 2]; fn dbl(int x) -> int ={ return x * 2; } print(map(xs, dbl));
+print(reduce(xs, (int a, int b) => a + b, 0)); print(any(xs, (int x) => x > 2)); print(all(xs, (int x) => x > 2));
+print(find_first(xs, (int x) => x < 3)); fn filter(int a) -> int ={ return a; } print(filter(3));'''),
+    ('module variables', 'int x = 1; fn f() -> int ={ x += 1; return x; } print(f()); print(x); x++; print(f());'),
+    ('statements without their `;`', '''int[] v = [1, 2]
+int s = 0
+for (int i = 0; i < 2; i++) { s += v[i] }
+string t = "a" + to_string(s)
+print(t)
+fn f() -> int ={ int a = 1
+ a += 2
+ return a }
+print(f())'''),
+    ('a guard in parentheses', '''enum R { Ok(int), Err(string) }
+fn f(R r) ={ match r { Ok(v) if (v > 1) => print("big"); Ok(v) => print(v); Err(e) => print(e) } } f(Ok(2)); f(Ok(1)); f(Err("x"));'''),
+    ('builtins written in Cryo', '''print((parse_int("42") ?? 0) + 1); print(is_digit("4a")); print(title_case("ola mundo")); print(is_space("\\r"));'''),
     ('labels out of a switch, a try with finally and a match', r"""
 enum R { Ok(int), Err(string) }
 fn f(int n) -> string ={
@@ -210,15 +256,69 @@ struct C { int id; string? nome; } C c = json_decode("{\"id\": 3}") as C; print(
 try { C d = json_decode("{\"id\": \"3\"}") as C; print("leu"); } catch (string e) { print(e); }
 try { C[] d = json_decode("[{}]") as C[]; print("leu"); } catch (string e) { print(e); }
 """),
+    ('a comparison before a type with a `>`', 'int a = 1; int b = 2; print(a < b); map<string, int> g = {}; print(len(g));'),
+    ("the library's collections", 'import "%s";' % os.path.join(ROOT, 'cryo', 'lib', 'collections.cryo') + r"""
+struct Item { string nome; string tipo; number preco; }
+Item[] xs = [Item { nome: "a", tipo: "k", preco: 3 }, Item { nome: "b", tipo: "z", preco: 1.5 }, Item { nome: "c", tipo: "k", preco: 2 }];
+print(arr_map<Item, string>(xs, (Item i) => i.nome)); print(len(arr_filter<Item>(xs, (Item i) => i.preco < 2.5))); print(arr_find<int>([4, 5], (int x) => x == 5));
+print(arr_sort_by<Item>(xs, (Item a, Item b) => a.preco < b.preco)[0].nome); map<string, Item[]> g = arr_group_by<Item>(xs, (Item i) => i.tipo); print(len(g["k"]));
+print(arr_reduce<int, number>([1, 2], 0, (number a, int b) => a + b)); print(arr_any<int>([4], (int x) => x == 5)); print(arr_all<int>([4, 5], (int x) => x > 3));
+print(arr_count_by<Item>(xs, (Item i) => i.tipo)); print(arr_sum_by<Item>(xs, (Item i) => i.preco)); print(arr_index_by<Item>(xs, (Item i) => i.nome)["b"].preco);
+print(arr_union<int>([1, 2], [2, 3])); print(arr_intersect<string>(["a", "b"], ["b"])); print(arr_difference<int>([1, 2], [2]));
+"""),
+    ('generic functions', r"""
+fn id<T>(T x) -> T ={ return x; }
+fn maior<T>(T a, T b) -> T ={ if (a > b) { return a; } return b; }
+fn metade<T>(T x) -> number ={ T y = x; return y / 2; }
+fn mapa<T, U>(T[] xs, fn(T)->U f) -> U[] ={ return [f(x) for T x in xs]; }
+fn chaves<K, V>(map<K, V> m) -> K[] ={ K[] out = []; for (K k in m) { V v = m[k]; out.push(k); } return out; }
+fn ou<T>(T? x, T d = 7) -> T ={ return x ?? d; }
+fn conta<T>(T x, int n) -> int ={ if (n == 0) { return 0; } return 1 + conta<T>(x, n - 1); }
+fn aplica<T, U>(T x, fn(T)->U f) -> U ={ return f(x); }
+fn texto<T>(T x) -> string ={ return "<${id<T>(x)}> ${x as T}"; }
+print(maior<int>(2, 3)); print(maior<number>(1, 2)); print(maior<string>("a", "b") + "!"); print(metade<int>(3)); print(metade<number>(3));
+print(mapa<int, string>([1, 2], (int a) => "n${a}")); print(chaves<string, int>({"a": 1, "b": 2})); print(ou<int>(null)); print(ou<number>(null, d: 3));
+print(conta<string[]>(["x"], 4)); print(aplica<int, fn(int)->int>(3, (int a) => (int b) => a + b)(4)); print(texto<string[]>(["q"])); print("${id<string>('z')}");
+print(2 |> maior<int>(9)); int a = 1; int b = 5; if (a < b >> (2)) { print("menor"); } else { print("igual"); }
+"""),
+    ('generic structs', r"""
+struct Par<A, B> { A a; B b; } type Nota = Par<int, string>;
+struct No<T> { T v; No<T>? prox; } struct Pilha<T> { T[] xs; int n = 2; map<string, T> m; } schema Cx<T> { T v; }
+fn troca<A, B>(Par<A, B> p) -> Par<B, A> ={ return Par<B, A> { a: p.b, b: p.a }; }
+fn poe<T>(Pilha<T> p, T x) ={ p.xs.push(x); } fn topo<T>(Pilha<T> p) -> T? ={ if (len(p.xs) == 0) { return null; } return p.xs[0]; }
+Par<int, string> p = new Par<int, string> { a: 1, b: "x" }; print(troca<int, string>(p)); Par<int, string> q = Par<int, string> { ...p, a: 9 }; print(q);
+Nota n = Nota { a: 2, b: "k" }; print(n.b); No<int> l = No<int> { v: 1, prox: No<int> { v: 2 } }; print(l.prox!.v); print(l);
+Pilha<number> s = Pilha<number> {}; print(topo<number>(s) == null); poe<number>(s, 3); print(topo<number>(s)); print(s);
+Cx<Cx<int>>[] cs = [Cx<Cx<int>> { v: Cx<int> { v: 5 } }]; print(cs[0].v.v); map<string, Cx<int>> m = {"a": Cx<int> { v: 7 }}; print(m["a"].v);
+Cx<number> j = json_decode("{\"v\": 3}") as Cx<number>; print(j.v);
+"""),
+    ('traits and methods', r"""
+trait Mostra { fn mostra() -> string; } trait Soma { fn mais(int k) -> int; }
+struct P { int x; fn(int)->int f; } struct Q { int x; } enum Forma { Circ(int), Nada }
+impl Mostra for P { fn mostra() -> string ={ return "P${this.x}"; } } impl Mostra for Q { fn mostra() -> string ={ return "Q${this.x}"; } }
+impl Mostra for Forma { fn mostra() -> string ={ match this { Circ(r) => { return "c${r}"; } Nada => { return "-"; } } } }
+impl Soma for P { fn mais(int k) -> int ={ return this.x + k; } }
+impl P { fn inc(int n = 1) -> P ={ this.x += n; return this; } fn meio() -> number ={ return this.x; } fn qualquer<U>(U a) -> U ={ return a; } fn push(int k) ={ this.x = k; } }
+fn todos<T: Mostra>(T[] xs) -> string ={ string s = ""; for (T x in xs) { s += x.mostra(); } return s; }
+P p = P { x: 1, f: (int a) => a * 10 }; Q q = Q { x: 2 }; print(p.mostra() + q.mostra()); print(Mostra.mostra(q)); print(Soma.mais(p, 4)); print("${p.mais(k: 5)}");
+print(p.inc().inc(n: 3).x); print(p.meio() / 2); print(p.f(2)); print(p.qualquer("z")); print(todos<Q>([q, q]) + todos<P>([p])); print(Circ(3).mostra() + Nada.mostra());
+p.push(8); print(p.x); print(3 |> p.mais()); P? o = p; if (o != null) { print(o.mostra()); } any z = p; print(z.mais(1)); fn(P)->int g = (P r) => r.mais(2); print(g(p));
+map<string, P[]> m = {"a": [p]}; print(m["a"][0].inc().x); while (p.mais(0) < 11) { p.inc(); } print(p.x); var w = Q { x: 6 }; print(w.mostra());
+"""),
+    ('what can be walked', r"""
+struct R { int n; } struct M { map<string, int> d; } struct Cx { R r; }
+impl R { fn iter() -> int[] ={ int[] o = []; for (int i = 0; i < this.n; i++) { o.push(i); } return o; } } impl M { fn iter() -> map<string, int> ={ return this.d; } }
+R r = R { n: 3 }; for (int x in r) { print(x); } for (x in R { n: 1 }) { print(x); } Cx c = Cx { r: r }; for (x in c.r) { print(x + 1); } print([x * 2 for x in r]);
+for (string k in M { d: {"a": 1} }) { print(k); } map<string, int> d = {"p": 1, "q": 2}; for (string k in d) { print(k); } fn f(map<int, int> m) -> int ={ int s = 0; for (k in m) { s += k; } return s; }
+print(f({4: 1, 5: 1})); print([k + "!" for k in d]);
+"""),
+    ('generics and traits of a module', r"""
+import "gen_mod.cryo" as g;
+g::Caixa<int> c = g::Caixa<int> { v: 4 }; print(g::abre<int>(c)); print(g::dobro<string>("a")); print("${g::dobro<int>(3)}");
+g::Bicho b = g::Bicho { nome: "rex" }; print(b.fala()); struct Gato { int n; } impl g::Fala for Gato { fn fala() -> string ={ return "miau${this.n}"; } }
+Gato t = Gato { n: 2 }; print(t.fala()); print(g::ouve<Gato>(t) + g::ouve<g::Bicho>(b)); print(g::Fala.fala(t)); g::Bicho d = new g::Bicho { nome: "bob" }; print(d.fala());
+"""),
 ]
-
-# The syntax is refused here too; the type rules need the checker, which is
-# still only in the reference.
-SYNTAX = {'an unknown field in a literal', 'a field given twice', 'an unknown parameter name',
-          'a parameter given twice', 'a missing argument', 'names on a builtin',
-          'positional after named', 'a spread of another struct', 'an unknown label',
-          'an `if` value without else', 'statements in an `if` value', 'fields_of something else',
-          'members_of an enum with data', 'an alias of itself'}
 
 MORE_REFUSED = [
     ('var without a value', 'var x;', 'needs an initial value'),
@@ -226,29 +326,51 @@ MORE_REFUSED = [
     ('an enum member that is not there', 'enum E { A } print(E.B);', "'E' has no member 'B'"),
     ('a required parameter after a default', 'fn f(int a = 1, int b) ={ }', "'b' cannot follow"),
     ('a name that is not declared, inside a string', 'print("a ${nada}");', "undeclared variable 'nada'"),
-    ('the same function in two modules', 'import "wave_enums.cryo" as g; import "outro.cryo" as h; print(g::d());',
-     "'d' is declared in two modules"),
+    ('the same function in two modules without an alias', 'import "outro.cryo"; import "outro2.cryo"; print(d());',
+     "duplicate declaration 'd'"),
+    ('a function that is not pub', 'import "outro.cryo" as h; print(h::s());', "'s' is not pub in module 'h'"),
+    ('a function the module does not have', 'import "outro.cryo" as h; print(h::z());', "unknown function 'z' in module 'h'"),
+    ('two modules that import each other', 'import "volta1.cryo" as v; print(v::f());', 'import cycle detected'),
+    ('a name of an inner block, after it', 'if (true) { int x = 1; } print(x);', "undeclared variable 'x'"),
+    ('a generic function that does not exist', 'print(g<int>(1));', "Unknown generic function template 'g'"),
+    ('a generic struct that does not exist', 'print(G<int> { a: 1 });', "Unknown generic struct template 'G'"),
+    ('too few types', 'fn f<T, U>(T x) -> int ={ return 1; } print(f<int>(1));', "Generic function 'f' expects 2 type arguments, got 1"),
+    ('too many types', 'struct B<T> { T v; } B<int, int> x = null;', "Generic struct 'B' expects 1 type arguments, got 2"),
+    ('a generic function called without its types', 'fn f<T>(T x) -> T ={ return x; } print(f(1));', "unknown function 'f'"),
+    ('a copy that asks for another, for ever', 'fn f<T>(T x, int n) -> int ={ return f<T[]>([x], n - 1); } print(f<int>(1, 3));',
+     'Exceeded maximum generic monomorphization depth'),
+    ('a body that is wrong for the type given', 'fn f<T>(T x) -> int ={ int s = x; return s; } print(f<string>("a"));',
+     "cannot initialise 's', which is int, with string"),
+    ('an argument of another type', 'fn f<T>(T x) -> int ={ return 1; } print(f<int>("a"));',
+     "cannot pass string as argument 1 of 'f::int', which is int"),
+    ('two copies of a struct are two types', 'struct B<T> { T v; } B<int> b = B<string> { v: "s" };',
+     "cannot initialise 'b', which is B::int, with B::string"),
+    ('a trait that does not exist', 'struct P { int x; } impl Nada for P { fn a() ={ } }', "Unknown trait 'Nada' in impl for 'P'"),
+    ('a method the trait asks for', 'trait S { fn a(); fn b(); } struct P { int x; } impl S for P { fn a() ={ } }',
+     "Type 'P' does not implement method 'b' required by trait 'S'"),
+    ('a method with other parameters', 'trait S { fn a(int k); } struct P { int x; } impl S for P { fn a() ={ } }',
+     "Method 'a' in impl 'S' for 'P' expects 1 parameters, got 0"),
+    ('a method that several types have, on a value of no known type',
+     'struct A { int a; } struct B { int b; } impl A { fn n() ={ } } impl B { fn n() ={ } } any z = A { a: 1 }; z.n();',
+     "cannot tell which 'n' this calls: A, B all have one"),
+    ('a method nobody has', 'struct P { int x; } P p = P { x: 1 }; p.nada();', "method '.nada()' not supported"),
+    ('a method called with too little', 'struct P { int x; } impl P { fn m(int a) ={ } } P p = P { x: 1 }; p.m();',
+     "function 'P__m' expects 2 argument(s), got 1"),
+    ('the result of a method is not what is declared', 'struct P { int x; } impl P { fn m() -> int ={ return 1; } } P p = P { x: 1 }; string s = p.m();',
+     "cannot initialise 's', which is string, with int"),
     ('a parameter used outside its function', 'fn f(int n) -> int ={ return n; } print(n);', "undeclared variable 'n'"),
 ]
 
 # Programs of the wave that need what this compiler does not have.
-NOT_YET = {'a module exports its types, traits, impls, defaults and enum members': 'TRAIT',
-           'a method goes to the type of its receiver': 'TRAIT',
-           'generics reach every kind of statement': '',
-           'a comprehension captures a function': ''}
+NOT_YET = {}
 
 MORE_NOT_YET = [
-    ('a lambda', 'fn(int)->int f = (int x) => x + 1; print(f(1));'),
-    ('a slice', 'int[] a = [1, 2, 3]; print(a[0..2]);'),
-    ('a pipe', 'fn f(int a, int b) -> int ={ return a + b; } int x = 1 |> f(2); print(x);'),
     ('a format spec', 'number x = 1.5; print("${x:.2f}");'),
-    ('a comprehension', 'int[] a = [x * 2 for x in [1, 2]]; print(a);'),
-    ('a generic function', 'fn id<T>(T x) -> T ={ return x; } print(id<int>(3));'),
-    ('a generic struct', 'struct Par<A, B> { A a; B b; } Par<int, string> p = new Par<int, string> { a: 1, b: "x" }; print(p.b);'),
     ('an optional field access', 'struct U { int a; } U? u = null; print(u?.a ?? 3);'),
     ('a match in an expression', 'print(match 1 { 1 => "a", _ => "b" });'),
     ('a range as a pattern', 'match 5 { 1..9 => print("a"); _ => print("b"); }'),
-    ('a module variable inside a function', 'int x = 1; fn f() -> int ={ return x; } print(f());'),
+    ('a lambda that uses a variable assigned after it',
+     'fn f() -> int ={ int x = 1; fn(int)->int g = (int y) => x + y; x = 2; return g(1); } print(f());'),
     ('permissions', 'permissions { net: ["a.com"] }\nprint(1);'),
     ('defer', 'fn f() ={ defer { print(1); } print(2); } f();'),
 ]
@@ -317,7 +439,16 @@ try:
         sys.exit(0)
     for name, text in MODULES.items():
         put(name, text)
-    put('outro.cryo', 'pub fn d() -> int ={ return 1; }')
+    put('outro.cryo', 'fn s() -> int ={ return 1; } pub fn d() -> int ={ return s(); }')
+    put('outro2.cryo', 'fn s() -> int ={ return 2; } pub fn d() -> int ={ return s(); }')
+    put('volta1.cryo', 'import "volta2.cryo" as w; pub fn f() -> int ={ return w::g(); }')
+    put('volta2.cryo', 'import "volta1.cryo" as v; pub fn g() -> int ={ return v::f(); }')
+    put('scope_mod.cryo', MOD)
+    put('gen_mod.cryo', 'pub struct Caixa<T> { T v; } pub fn abre<T>(Caixa<T> c) -> T ={ return dentro<T>(c.v); } '
+        'fn dentro<T>(T x) -> T ={ return x; } pub fn dobro<T>(T x) -> T ={ return dentro<T>(x) + x; } '
+        'pub trait Fala { fn fala() -> string; } pub struct Bicho { string nome; } '
+        'impl Fala for Bicho { fn fala() -> string ={ return "au " + this.nome; } } '
+        'pub fn ouve<T: Fala>(T x) -> string ={ return x.fala() + ";"; }')
 
     print("\n-- the same tree")
     PARSE = tool('_syntax_parse', 'import "parser.cryo"\nparse(read_file(args()[0]));\n')
@@ -348,9 +479,8 @@ try:
         n += len(RUN)
 
         print("\n-- refused")
-        cases = [(l, DECL + s, needles) for l, s, needles in REFUSED if l in SYNTAX]
+        cases = [(l, DECL + s, needles) for l, s, needles in REFUSED]
         cases += [(l, s, (needle,)) for l, s, needle in MORE_REFUSED]
-        check("every syntax case is in the corpus", len(cases) == len(SYNTAX) + len(MORE_REFUSED))
         for (label, _s, needles), (ok, _o, err) in zip(
                 cases, pool.map(selfhosted, ((n + i, c[1]) for i, c in enumerate(cases)))):
             check(label, not ok and all(x in err for x in needles), err[-300:])
@@ -361,6 +491,13 @@ try:
                 ACCEPTED, pool.map(selfhosted, ((n + i, DECL + s) for i, (_l, s) in enumerate(ACCEPTED)))):
             check(label, ok, err[-300:])
         n += len(ACCEPTED)
+
+        print("\n-- the builtins written in Cryo")
+        sys.path.insert(0, SELFHOST)
+        import gen_helpers
+        with open(gen_helpers.OUT, encoding='utf-8') as f:
+            check('helpers.cryo is what gen_helpers.py writes', f.read() == gen_helpers.generate(),
+                  'run: python3 selfhost/gen_helpers.py')
 
         print("\n-- not yet, and said so")
         for (label, _s), (ok, _o, err) in zip(

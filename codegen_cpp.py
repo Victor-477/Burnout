@@ -26,6 +26,7 @@
 #  reporting on code the programmer never wrote.
 # ============================================================
 from ast_nodes import *
+from control import branch_type
 from foreign import collect_imports, resolve_library_lang
 from typing import List, Dict, Set
 
@@ -92,7 +93,8 @@ def elem_type(t: str) -> str:
     if not t:
         return 'unknown'
     if t.endswith('[]'):
-        return t[:-2]
+        t = t[:-2]                  # `(int?)[]` holds an `int?`
+        return t[1:-1] if t.startswith('(') and t.endswith(')') else t
     if is_map(t):
         return map_kv(t)[1]
     return 'unknown'
@@ -144,6 +146,11 @@ def _cpp_fn_type(t: str) -> str:
     return f"std::function<{cpp_type(ret)}({cps})>"
 
 
+def is_handle(t: str) -> bool:
+    """Is the C++ type of `t` a shared_ptr, which can hold null by itself?"""
+    return t in _STRUCT_NAMES or t in _DATA_ENUMS or t.endswith('[]') or is_map(t)
+
+
 def cpp_type(t: str) -> str:
     if not t:
         return 'auto'
@@ -172,6 +179,8 @@ def cpp_type(t: str) -> str:
             "`for (x in xs)` without a declared type. Give the variable an "
             "explicit type, or use --backend go, node or pyro.")
     if is_optional(t):
+        if is_handle(opt_base(t)):
+            return cpp_type(opt_base(t))
         return f"std::shared_ptr<{cpp_type(opt_base(t))}>"
     if is_map(t):
         k, v = map_kv(t)
@@ -229,6 +238,7 @@ class TypeEnv:
     def __init__(self):
         self._scopes: List[Dict[str, str]] = [{}]
         self._fns: Dict[str, str] = {}
+        self._params: Dict[str, List[str]] = {}
         self._structs: Dict[str, Dict[str, str]] = {}
         self._enums: Set[str] = set()
         self._enum_members: Dict[str, str] = {}
@@ -244,7 +254,12 @@ class TypeEnv:
                 return s[name]
         return 'unknown'
 
-    def reg_fn(self, name: str, ret: str): self._fns[name] = ret
+    def reg_fn(self, name: str, ret: str, params=()):
+        self._fns[name] = ret
+        self._params[name] = list(params)
+    def fn_param(self, name: str, i: int) -> str:
+        ps = self._params.get(name, ())
+        return ps[i] if i < len(ps) else ''
     def fn_ret(self, name: str) -> str:    return self._fns.get(name, 'unknown')
 
     def reg_struct(self, name: str, fields: Dict[str, str]):
@@ -294,8 +309,8 @@ class TypeEnv:
             t = self.infer(inner)
             return t[:-1] if t.endswith('?') else t
         if isinstance(node, TernaryExpr):
-            t = self.infer(node.then_value)
-            return t if t not in ('unknown', 'null') else self.infer(node.else_value)
+            t, e = self.infer(node.then_value), self.infer(node.else_value)
+            return branch_type(t, e) or (t if t not in ('unknown', 'null') else e)
         if isinstance(node, CallExpr):
             c = node.callee
             if c in ('to_string', 'input', 'upper', 'lower', 'trim', 'substr',
@@ -457,7 +472,7 @@ class CodeGenCpp:
         # Functions after the types, so a signature naming a struct resolves.
         for n in stmts:
             if isinstance(n, FunctionDecl):
-                self.te.reg_fn(n.name, n.return_type or 'void')
+                self.te.reg_fn(n.name, n.return_type or 'void', [pt for pt, _ in n.params])
                 params = ', '.join(f"{cpp_type(pt)} {cppid(pn)}"
                                    for pt, pn in n.params)
                 self._fwd.append(
@@ -1080,7 +1095,8 @@ class CodeGenCpp:
 
     def _index_assign(self, n: IndexAssignment):
         ot = self.te.infer(n.obj)
-        obj, idx, val = self._expr(n.obj), self._expr(n.index), self._expr(n.value)
+        obj, idx = self._expr(n.obj), self._expr(n.index)
+        val = self._expr_typed(n.value, elem_type(ot))
         if is_map(ot):
             self._emit(f"cryo::map_set({obj}, {idx}, {val});")
         else:
@@ -1155,6 +1171,9 @@ class CodeGenCpp:
         """
         if isinstance(node, Literal) and node.kind == 'null':
             return f"{cpp_type(target)}()" if target else "nullptr"
+        if (isinstance(node, (ArrayLiteral, MapLiteral)) and target
+                and is_optional(target)):
+            return self._expr_typed(node, opt_base(target))
         if isinstance(node, ArrayLiteral) and not node.elements:
             et = elem_type(target) if target else 'int'
             return f"cryo::arr<{cpp_type(et)}>()"
@@ -1162,7 +1181,7 @@ class CodeGenCpp:
             k, v = map_kv(target) if is_map(target) else ('string', 'int')
             return f"cryo::mapof<{cpp_type(k)}, {cpp_type(v)}>()"
         if isinstance(node, ArrayLiteral) and target and target.endswith('[]'):
-            et = target[:-2]
+            et = elem_type(target)
             items = ', '.join(self._expr_typed(x, et) for x in node.elements)
             return (f"cryo::arr<{cpp_type(et)}>(std::vector<{cpp_type(et)}>"
                     f"{{ {items} }})")
@@ -1177,6 +1196,8 @@ class CodeGenCpp:
         if target and is_optional(target) and not _is_null(node, self.te.infer(node)):
             it = self.te.infer(node)
             if not is_optional(it):
+                if is_handle(opt_base(target)):
+                    return self._expr_typed(node, opt_base(target))
                 return f"cryo::opt<{cpp_type(opt_base(target))}>({self._expr(node)})"
         if target == 'number' and self.te.infer(node) == 'int':
             return f"(double)({self._expr(node)})"
@@ -1219,13 +1240,18 @@ class CodeGenCpp:
             return f"({node.op}{self._expr(node.operand)})"
 
         if isinstance(node, TernaryExpr):
+            opt = branch_type(self.te.infer(node.then_value), self.te.infer(node.else_value))
+            if opt:
+                a, b = (self._expr_typed(v, opt) for v in (node.then_value, node.else_value))
+                return f"({self._truthy(node.condition)} ? {a} : {b})"
             return (f"({self._truthy(node.condition)} ? "
                     f"{self._expr(node.then_value)} : "
                     f"{self._expr(node.else_value)})")
 
         if isinstance(node, UnwrapExpr):
             inner = getattr(node, 'operand', None) or getattr(node, 'expr', None)
-            return f"cryo::unwrap({self._expr(inner)})"
+            fn = 'present' if is_handle(opt_base(self.te.infer(inner))) else 'unwrap'
+            return f"cryo::{fn}({self._expr(inner)})"
 
         if isinstance(node, FieldAccess):
             if node.field == 'length':
@@ -1312,6 +1338,9 @@ class CodeGenCpp:
         if op == '??':
             # Evaluates its left side ONCE, which a plain conditional would not
             # (11.27 hit exactly this in C).
+            base = opt_base(self.te.infer(node.left))
+            if is_handle(base):
+                return f"cryo::first({self._expr(node.left)}, {self._expr_typed(node.right, base)})"
             return f"cryo::or_else({self._expr(node.left)}, {self._expr(node.right)})"
 
         l, r = self._expr(node.left), self._expr(node.right)
@@ -1356,7 +1385,7 @@ class CodeGenCpp:
     def _method(self, node: MethodCallExpr) -> str:
         obj = self._expr(node.obj)
         if node.method == 'push':
-            return f"cryo::push({obj}, {self._expr(node.args[0])})"
+            return f"cryo::push({obj}, {self._expr_typed(node.args[0], elem_type(self.te.infer(node.obj)))})"
         ot = self.te.infer(node.obj)
         self._err(f"method '.{node.method}()' on a value of type '{ot}' is not "
                   f"supported in the C++ backend; use --backend go, node or pyro.")
@@ -1392,7 +1421,7 @@ class CodeGenCpp:
 
         # ── math ──
         if c == 'abs' and len(a) == 1:
-            return (f"std::llabs({E(0)})" if T(0) == 'int'
+            return (f"(int64_t)std::llabs({E(0)})" if T(0) == 'int'
                     else f"std::fabs({E(0)})")
         if c in ('min', 'max') and len(a) == 2:
             fn = 'std::min' if c == 'min' else 'std::max'
@@ -1508,5 +1537,6 @@ class CodeGenCpp:
             if c in _CRYO_BUILTINS:
                 self._err(f"'{c}()' is not yet available in the C++ backend; "
                           f"use --backend go or pyro.")
-        args = ', '.join(self._expr(x) for x in a)
+        args = ', '.join(self._expr_typed(x, self.te.fn_param(c, i))
+                         for i, x in enumerate(a))
         return f"{cppid(c)}({args})"

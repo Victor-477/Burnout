@@ -50,3 +50,17 @@ class LabelledLevels:
 
     def _in_loop(self) -> bool:
         return any(isinstance(level['node'], LOOPS) for level in self._levels)
+
+
+def branch_type(a: str, b: str):
+    """The type of `c ? x : y` when one branch can be null, else None.
+
+    `c ? 5 : null` is an `int?`, and the 5 needs wrapping as in any other
+    `int?`: each typed backend asked only the first branch."""
+    if a == 'null':
+        a, b = b, a
+    if a in ('unknown', 'any', 'null', 'array', 'map', None):
+        return None
+    if a.endswith('?'):
+        return a
+    return a + '?' if b == 'null' or b == a + '?' else None
