@@ -257,7 +257,7 @@ try { C d = json_decode("{\"id\": \"3\"}") as C; print("leu"); } catch (string e
 try { C[] d = json_decode("[{}]") as C[]; print("leu"); } catch (string e) { print(e); }
 """),
     ('a comparison before a type with a `>`', 'int a = 1; int b = 2; print(a < b); map<string, int> g = {}; print(len(g));'),
-    ("the library's collections", 'import "%s";' % os.path.join(ROOT, 'cryo', 'lib', 'collections.cryo') + r"""
+    ("the library's collections", 'import "%s";' % os.path.join(ROOT, 'cryo', 'lib', 'collections.cryo').replace('\\', '/') + r"""
 struct Item { string nome; string tipo; number preco; }
 Item[] xs = [Item { nome: "a", tipo: "k", preco: 3 }, Item { nome: "b", tipo: "z", preco: 1.5 }, Item { nome: "c", tipo: "k", preco: 2 }];
 print(arr_map<Item, string>(xs, (Item i) => i.nome)); print(len(arr_filter<Item>(xs, (Item i) => i.preco < 2.5))); print(arr_find<int>([4, 5], (int x) => x == 5));

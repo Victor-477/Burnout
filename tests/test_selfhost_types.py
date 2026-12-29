@@ -185,7 +185,8 @@ def sh(cmd, timeout=300):
 
 def put(name, text):
     path = os.path.join(TMP, name)
-    with open(path, 'w', encoding='utf-8') as f:
+    # the lists the driver splits on "\n" keep it on Windows too
+    with open(path, 'w', encoding='utf-8', newline='\n' if name.endswith('.txt') else None) as f:
         f.write(text)
     return path
 
