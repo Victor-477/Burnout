@@ -5,7 +5,7 @@ on:
     branches: [claude/loving-babbage-awmg3x]
 permissions:
   contents: read
-concurrency: {group: windows-three, cancel-in-progress: true}
+concurrency: {group: windows-fuzz, cancel-in-progress: true}
 defaults:
   run:
     shell: pwsh
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4]
+        shard: [0, 1, 2, 3, 4, 5]
     name: suite ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v4
@@ -27,4 +27,4 @@ jobs:
         with: {repository: Victor-477/pyro, ref: 0a454f031937928f7359abfd432498317ecf79be, path: w/Pyro}
       - uses: actions/checkout@v4
         with: {repository: Victor-477/Cryo-Pyro-Documentation, ref: main, path: w/Cryo Pyro Documentation}
-      - run: python w/Burnout/.github/win_suite.py w 0 1 test_fuzz test_selfhost_types test_selfhost_syntax
+      - run: python w/Burnout/.github/win_suite.py w 3 12
