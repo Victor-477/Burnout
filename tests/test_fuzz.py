@@ -90,21 +90,35 @@ def crashed(rc):
     return rc < 0 or (rc & 0xFFFFFFFF) > 0xC0000000
 
 
+def limit_memory():
+    """On Linux memory that is reserved and never touched costs nothing, so a
+    loader that trusts a corrupt length goes unnoticed. Windows commits it, and
+    there one such file starved the machine and killed this very process."""
+    import resource
+    resource.setrlimit(resource.RLIMIT_AS, (6 << 30, 6 << 30))
+
+
 def fuzz(engine, name, pyro, workdir):
     blob = open(pyro, 'rb').read()
     cases = mutations(blob, seed=1234)
     tmp = os.path.join(workdir, '_fuzz.pyro')
-    crashes, hangs = [], 0
+    crashes, greedy, hangs = [], [], 0
+    limit = limit_memory if sys.platform.startswith('linux') else None
     for label, data in cases:
         with open(tmp, 'wb') as f:
             f.write(data)
         try:
-            p = subprocess.run([engine, tmp], capture_output=True, timeout=10)
+            p = subprocess.run([engine, tmp], capture_output=True, timeout=10,
+                               preexec_fn=limit)
         except subprocess.TimeoutExpired:
             hangs += 1
             continue
         if crashed(p.returncode):
             crashes.append((label, hex(p.returncode & 0xFFFFFFFF)))
+        if b'out of memory' in p.stderr:
+            greedy.append(label)
+    check(f"{name}: no input makes it reserve gigabytes", not greedy,
+          ", ".join(greedy[:6]))
     check(f"{name}: no crash on {len(cases)} malformed inputs",
           not crashes,
           "; ".join(f"{l} -> {r}" for l, r in crashes[:6]))
