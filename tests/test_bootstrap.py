@@ -56,8 +56,8 @@ def _read(f):
 # undefined and every bootstrap stage failed to compile.
 _IMPORTS = ('import "lexer.cryo"', 'import "semantic.cryo"',
             'import "lower.cryo"', 'import "check.cryo"', 'import "modules.cryo"',
-            'import "helpers.cryo"', 'import "scopes.cryo"')
-SRC = "\n".join(l for f in ("lexer", "semantic", "check", "modules", "helpers", "lower", "scopes", "codegen")
+            'import "helpers.cryo"', 'import "generics.cryo"', 'import "scopes.cryo"')
+SRC = "\n".join(l for f in ("lexer", "semantic", "check", "modules", "helpers", "generics", "lower", "scopes", "codegen")
                 for l in _read(f + ".cryo").splitlines() if l.strip() not in _IMPORTS)
 
 def _embed(s):
