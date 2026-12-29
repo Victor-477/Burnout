@@ -205,6 +205,10 @@ public static class Cryo {
         if (!v.HasValue) return Fault<T>("[Cryo Security] unwrap of null value");
         return v.Value;
     }
+    public static T UnwrapR<T>(T v) where T : class {
+        if (v == null) return Fault<T>("[Cryo Security] unwrap of null value");
+        return v;
+    }
     public static string UnwrapS(string v) {
         if (v == null) return Fault<string>("[Cryo Security] unwrap of null value");
         return v;

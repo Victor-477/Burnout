@@ -103,6 +103,7 @@ int64_t  cryo_unwrap_i(int64_t* p);
 double   cryo_unwrap_f(double* p);
 bool     cryo_unwrap_b(bool* p);
 char*    cryo_unwrap_s(char* p);
+void*    cryo_unwrap_p(void* p);     /* a struct, an array, a map */
 
 /* ---------- 11.27: maps (map<K,V>) ----------
    Open-addressed hash table. Keys and values are uint64_t, as in CryoArray, so

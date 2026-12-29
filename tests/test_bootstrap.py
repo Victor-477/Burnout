@@ -55,11 +55,10 @@ def _read(f):
 # 13.2 added semantic.cryo to the chain; leaving it out made `analyze`
 # undefined and every bootstrap stage failed to compile.
 _IMPORTS = ('import "lexer.cryo"', 'import "semantic.cryo"',
-            'import "lower.cryo"')
-_codegen = "\n".join(l for l in _read("codegen.cryo").splitlines()
-                     if l.strip() not in _IMPORTS)
-SRC = _read("lexer.cryo") + "\n" + _read("semantic.cryo") + "\n" \
-    + "\n".join(l for l in _read("lower.cryo").splitlines() if l.strip() not in _IMPORTS) + "\n" + _codegen
+            'import "lower.cryo"', 'import "check.cryo"', 'import "modules.cryo"',
+            'import "helpers.cryo"', 'import "generics.cryo"', 'import "scopes.cryo"')
+SRC = "\n".join(l for f in ("lexer", "semantic", "check", "modules", "helpers", "generics", "lower", "scopes", "codegen")
+                for l in _read(f + ".cryo").splitlines() if l.strip() not in _IMPORTS)
 
 def _embed(s):
     # embed `s` as a Cryo string literal in a driver; split `${` so the

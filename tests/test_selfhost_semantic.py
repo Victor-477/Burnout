@@ -97,7 +97,8 @@ def selfhost_accepts(src):
               'string[] tt = []; string[] tv = [];' + chr(10) +
               f'lex("{_embed(src)}", tt, tv);' + chr(10) +
               'string[] errs = [];' + chr(10) +
-              'bool ok = analyze(tt, tv, errs);' + chr(10) +
+              'string[] refused = [];' + chr(10) +
+              'bool ok = analyze(tt, tv, refused, errs);' + chr(10) +
               'print(ok);' + chr(10) + 'print(errs);' + chr(10))
     dpath = os.path.join(SELF, '_sem_driver.cryo')
     out = os.path.join(_WORK, 'd.pyro')

@@ -23,6 +23,7 @@ import hmac
 import re
 import struct
 from ast_nodes import *
+from scopes import separate
 from typing import Dict, List, Optional, Set
 
 
@@ -390,6 +391,7 @@ class CodeGenPyro:
     # ── main entry ───────────────────────────────────
 
     def generate(self, program: Program) -> bytes:
+        separate(program)       # a function has one slot per name
         # collects functions (indices) — includes synthetic 'main'
         top = []
         user_fns = []
