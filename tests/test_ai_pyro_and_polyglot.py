@@ -45,7 +45,7 @@ def run_cryo(src_path: str, backend: str = 'pyro', extra_args=None):
     cmd = [sys.executable, CRYOC, src_path, '--backend', backend, '--run']
     if extra_args:
         cmd.extend(extra_args)
-    r = subprocess.run(cmd, capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=60)
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=60)
     raw = (r.stdout or '').replace('\r\n', '\n')
     err = (r.stderr or '').replace('\r\n', '\n')
     marker = '── Running'
@@ -87,7 +87,7 @@ try:
             'print("entry:" + (len(a) > 0 ? a[0] : "none"));\n'
         )
     r = subprocess.run([sys.executable, CRYOC, pure_cryo, '--backend', 'pyro', '-o', pure_pyro],
-                       capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=30)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
     check("compile pure_math.pyro", r.returncode == 0 and os.path.isfile(pure_pyro), r.stderr)
 
     priv_cryo = os.path.join(tmp, 'priv_writer.cryo')
@@ -101,7 +101,7 @@ try:
             f'write_file("{priv_out}", "hello");\n'
         )
     r = subprocess.run([sys.executable, CRYOC, priv_cryo, '--backend', 'pyro', '-o', priv_pyro],
-                       capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=30)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
     check("compile priv_writer.pyro", r.returncode == 0 and os.path.isfile(priv_pyro), r.stderr)
 
     boom_cryo = os.path.join(tmp, 'boom.cryo')
@@ -109,7 +109,7 @@ try:
     with open(boom_cryo, 'w', encoding='utf-8') as f:
         f.write('print("before");\nthrow("boom-err");\n')
     r = subprocess.run([sys.executable, CRYOC, boom_cryo, '--backend', 'pyro', '-o', boom_pyro],
-                       capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=30)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
     check("compile boom.pyro", r.returncode == 0 and os.path.isfile(boom_pyro), r.stderr)
 
     pure_lit = pure_pyro.replace('\\', '/')
@@ -159,9 +159,9 @@ try:
         f.write('print(pyro_call("a.pyro", "f", [], true));\n')
     for be in ('go', 'node', 'python'):
         r78 = subprocess.run([sys.executable, CRYOC, ref_78, '--backend', be],
-                             capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=30)
+                             capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
         r79 = subprocess.run([sys.executable, CRYOC, ref_79, '--backend', be],
-                             capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=30)
+                             capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
         check(f"pyro_run_capture refused on [{be}]", r78.returncode != 0 and 'use --backend pyro' in (r78.stdout + r78.stderr))
         check(f"pyro_call refused on [{be}]", r79.returncode != 0 and 'use --backend pyro' in (r79.stdout + r79.stderr))
 
@@ -177,8 +177,8 @@ try:
                 'print(trim(r1["stdout"]) + "|" + to_string(c1["result"]));\n'
             )
         rc_c = subprocess.run([sys.executable, CRYOC, cs_drv, '--backend', 'pyro', '-o', cs_pyro],
-                              capture_output=True, text=True, cwd=ROOT, timeout=30).returncode
-        r_cs = subprocess.run(['dotnet', cs_dll, cs_pyro], capture_output=True, text=True, cwd=ROOT, timeout=30)
+                              capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30).returncode
+        r_cs = subprocess.run(['dotnet', cs_dll, cs_pyro], capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
         cs_out = (r_cs.stdout or '').replace('\r\n', '\n')
         check("C# VM executes pyro_run_capture & pyro_call",
               rc_c == 0 and r_cs.returncode == 0 and cs_out == "entry:cs|42\n",
@@ -222,7 +222,7 @@ try:
     # ── 3. cryoc_native.exe inspect, audit, call (with PATH="") ──
     print("[18.3] cryoc_native inspect / audit / call (PATH='')")
     r_ins = subprocess.run([native_exe, 'inspect', pure_pyro, '--json'],
-                           capture_output=True, text=True, errors='replace', env=no_toolchain_env(), timeout=30)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', env=no_toolchain_env(), timeout=30)
     ins_ok = r_ins.returncode == 0
     ins_obj = json.loads(r_ins.stdout) if ins_ok and r_ins.stdout.strip().startswith('{') else {}
     check("cryoc_native inspect --json (PATH='')",
@@ -230,13 +230,13 @@ try:
           f"rc={r_ins.returncode} out={r_ins.stdout!r} err={r_ins.stderr!r}")
 
     r_aud = subprocess.run([native_exe, 'audit', priv_pyro],
-                           capture_output=True, text=True, errors='replace', env=no_toolchain_env(), timeout=30)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', env=no_toolchain_env(), timeout=30)
     check("cryoc_native audit flags high risk & fs.write (PATH='')",
           r_aud.returncode == 0 and 'high' in r_aud.stdout and 'fs.write' in r_aud.stdout,
           f"rc={r_aud.returncode} out={r_aud.stdout!r} err={r_aud.stderr!r}")
 
     r_cal = subprocess.run([native_exe, 'call', pure_pyro, 'add', '19', '23'],
-                           capture_output=True, text=True, errors='replace', env=no_toolchain_env(), timeout=30)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', env=no_toolchain_env(), timeout=30)
     check("cryoc_native call executes exported fn (PATH='')",
           r_cal.returncode == 0 and r_cal.stdout.strip() == '42',
           f"rc={r_cal.returncode} out={r_cal.stdout!r} err={r_cal.stderr!r}")
@@ -289,7 +289,7 @@ try:
         rb = subprocess.run(
             [sys.executable, CRYOC, 'bindgen', pure_cryo, '--lang', lang,
              '--pyro', pure_pyro, '--cli', native_exe, '-o', outp],
-            capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=30,
+            capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30,
         )
         check(f"cryoc bindgen --lang {lang}", rb.returncode == 0 and os.path.isfile(outp), rb.stderr)
 
@@ -302,7 +302,7 @@ try:
     # Live-execute Node.js binding!
     r_js = subprocess.run(
         ['node', '-e', f'const m = require({js_bind!r}); console.log(m.add(14, 28));'],
-        capture_output=True, text=True, errors='replace', timeout=30,
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30,
     )
     check("live Node.js binding calls Cryo add(14, 28) == 42",
           r_js.returncode == 0 and r_js.stdout.strip() == '42',
@@ -330,7 +330,7 @@ try:
     env_go = dict(os.environ)
     env_go['GO111MODULE'] = 'off'
     r_go = subprocess.run(['go', 'run', go_mod_file, os.path.join(go_dir, 'main.go')],
-                          capture_output=True, text=True, errors='replace', env=env_go, timeout=60)
+                          capture_output=True, text=True, encoding='utf-8', errors='replace', env=env_go, timeout=60)
     check("live Go binding calls Cryo Add(11, 31) == 42",
           r_go.returncode == 0 and r_go.stdout.strip() == '42',
           f"rc={r_go.returncode} out={r_go.stdout!r} err={r_go.stderr!r}")

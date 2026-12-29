@@ -136,7 +136,7 @@ def _dotnet_tfm() -> str:
     """
     try:
         v = subprocess.run(['dotnet', '--version'], capture_output=True,
-                           text=True, timeout=60).stdout.strip()
+                           text=True, encoding='utf-8', errors='replace', timeout=60).stdout.strip()
         return f"net{int(v.split('.')[0])}.0"
     except (OSError, ValueError, subprocess.SubprocessError):
         return 'net10.0'
@@ -843,7 +843,7 @@ def compile_file(input_path: str,
     if verbose:
         print(f"→ Compiling: {' '.join(cmd)}")
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True,
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
                                 env=build_env)
         if result.returncode == 0:
             if verbose:

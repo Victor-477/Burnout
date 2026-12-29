@@ -81,7 +81,7 @@ def run(name, timeout):
     t0 = time.time()
     try:
         r = subprocess.run([sys.executable, path], capture_output=True,
-                           text=True, errors='replace', timeout=timeout,
+                           text=True, encoding='utf-8', errors='replace', timeout=timeout,
                            cwd=ROOT)
         out = (r.stdout or '') + (r.stderr or '')
         return r.returncode, out, time.time() - t0

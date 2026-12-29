@@ -98,7 +98,7 @@ def build():
 
     p = subprocess.run(
         [sys.executable, CRYOC, SOURCE, '--backend', 'go', '-o', OUT_GO, '--no-banner'],
-        capture_output=True, text=True, cwd=ROOT)
+        capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT)
     check("cryoc exits 0", p.returncode == 0, (p.stdout + p.stderr)[-500:])
     check("an executable was produced", os.path.isfile(EXE),
           f"missing: {EXE}")
@@ -119,7 +119,7 @@ def test_api():
     print(f"[run] launching the executable on port {port} — nothing else")
     proc = subprocess.Popen([EXE], env=env, cwd=OUT_DIR,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True)
+                            text=True, encoding='utf-8', errors='replace')
     try:
         if not wait_until_serving(base, proc):
             out = ''

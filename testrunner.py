@@ -227,7 +227,7 @@ def _run(code, backend, work):
         rt = os.path.join(_here, 'runtime', 'cryo_runtime.c')
         libs = ['-lm'] + (['-lws2_32'] if sys.platform == 'win32' else [])
         r = subprocess.run([cc, '-O2', '-std=c11', '-I', os.path.join(_here, 'runtime'),
-                            '-o', exe, out, rt] + libs, capture_output=True, text=True)
+                            '-o', exe, out, rt] + libs, capture_output=True, text=True, encoding='utf-8', errors='replace')
         if r.returncode != 0:
             print(r.stderr[-800:], file=sys.stderr)
             return 1
@@ -249,7 +249,7 @@ def _run(code, backend, work):
         if cxx_dir:
             build_env = dict(os.environ)
             build_env['PATH'] = cxx_dir + os.pathsep + build_env.get('PATH', '')
-        r = subprocess.run(cmd, capture_output=True, text=True, env=build_env)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', env=build_env)
         if r.returncode != 0:
             print(r.stderr[-800:], file=sys.stderr)
             return 1

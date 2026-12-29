@@ -39,18 +39,19 @@ def _build_stripped_vm(build_dir: str) -> str:
     ext = '.exe' if os.name == 'nt' else ''
     rel_vm = os.path.join(build_dir, 'pyrovm_release' + ext)
     vm_src_dir = os.path.join(ROOT, 'Pyro', 'vm')
-    srcs = sorted(glob.glob(os.path.join(vm_src_dir, '*.go')))
+    srcs = sorted(f for f in glob.glob(os.path.join(vm_src_dir, '*.go'))
+                  if not f.endswith('_test.go'))
     go_bin = shutil.which('go')
     if go_bin and srcs:
-        needs_build = (not os.path.isfile(rel_vm)) or (
-            max(os.path.getmtime(s) for s in srcs) > os.path.getmtime(rel_vm)
-        )
-        if needs_build:
-            r = vmbuild.build(go_bin, srcs, rel_vm, vm_src_dir, ('-trimpath', '-ldflags=-s -w'))
-            if r.returncode == 0 and os.path.isfile(rel_vm):
-                return rel_vm
-        else:
+        if (os.path.isfile(rel_vm)
+                and os.path.getmtime(rel_vm) >= max(map(os.path.getmtime, srcs))):
             return rel_vm
+        r = vmbuild.build(go_bin, srcs, rel_vm, vm_src_dir,
+                          extra=('-trimpath', '-ldflags=-s -w'))
+        if r.returncode == 0 and os.path.isfile(rel_vm):
+            return rel_vm
+        print("[build-self] go build of the Pyro VM failed:\n"
+              + (r.stderr or '').strip(), file=sys.stderr)
     return ""
 
 
@@ -106,7 +107,7 @@ def build_native_cli(out_exe: str = None, vm_path: str = None,
         stage2_pyro = os.path.join(build_dir, 'pyroc_stage2.pyro')
         r = subprocess.run(
             [out_exe, 'build', src_path, '-o', stage2_pyro, '--no-cache'],
-            capture_output=True, text=True, errors='replace', timeout=120,
+            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120,
         )
         if r.returncode != 0 or not os.path.isfile(stage2_pyro):
             raise SystemExit(

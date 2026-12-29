@@ -40,7 +40,7 @@ def run_cryo(src: str, backend: str = 'pyro'):
     try:
         r = subprocess.run(
             [sys.executable, CRYOC, path, '--backend', backend, '--run'],
-            capture_output=True, text=True, errors='replace',
+            capture_output=True, text=True, encoding='utf-8', errors='replace',
             timeout=60, cwd=ROOT,
         )
         raw = (r.stdout or '').replace('\r\n', '\n')

@@ -56,7 +56,7 @@ def run_cryo(src_path, backend='pyro', extra_args=None, timeout=60):
     cmd = [sys.executable, CRYOC, src_path, '--backend', backend, '--run']
     if extra_args:
         cmd.extend(extra_args)
-    r = subprocess.run(cmd, capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=timeout)
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=timeout)
     return r.returncode, (r.stdout or '').replace('\r\n', '\n'), (r.stderr or '').replace('\r\n', '\n')
 
 
@@ -114,15 +114,15 @@ print("BREACH");
     p_inf = write_src(tmp, 'inf_loop.cryo', 'int i = 0;\nwhile (true) { i = i + 1; }\nprint(i);\n')
     inf_pyro = os.path.join(tmp, 'inf_loop.pyro')
     subprocess.run([sys.executable, CRYOC, p_inf, '--backend', 'pyro', '-o', inf_pyro],
-                   capture_output=True, text=True, cwd=ROOT, check=True)
+                   capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, check=True)
     r_step = subprocess.run([pyrovm_exe, '--max-steps=50000', inf_pyro],
-                            capture_output=True, text=True, timeout=10)
+                            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=10)
     check("--max-steps=50000 kills infinite loop cleanly",
           r_step.returncode != 0 and 'instruction budget' in (r_step.stdout + r_step.stderr),
           f"rc={r_step.returncode} err={r_step.stderr!r}")
 
     r_to = subprocess.run([pyrovm_exe, '--timeout-ms=150', inf_pyro],
-                          capture_output=True, text=True, timeout=10)
+                          capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=10)
     check("--timeout-ms=150 kills infinite loop cleanly",
           r_to.returncode != 0 and 'execution timeout' in (r_to.stdout + r_to.stderr),
           f"rc={r_to.returncode} err={r_to.stderr!r}")
@@ -133,8 +133,8 @@ print("BREACH");
     rec_lit = rec_pyro.replace('\\', '/')
     p_rec = write_src(tmp, 'self_rec.cryo', f'int rc = run_pyro("{rec_lit}", []);\nif (rc != 0) {{ throw("stopped_nested_bomb"); }}\nprint("BREACH");\n')
     subprocess.run([sys.executable, CRYOC, p_rec, '--backend', 'pyro', '-o', rec_pyro],
-                   capture_output=True, text=True, cwd=ROOT, check=True)
-    r_rec = subprocess.run([pyrovm_exe, rec_pyro], capture_output=True, text=True, timeout=15)
+                   capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, check=True)
+    r_rec = subprocess.run([pyrovm_exe, rec_pyro], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=15)
     check("recursive run_pyro bomb stopped at depth 8",
           r_rec.returncode != 0 and 'maximum nested .pyro depth (8)' in (r_rec.stdout + r_rec.stderr) and 'BREACH' not in r_rec.stdout,
           f"rc={r_rec.returncode} err={r_rec.stderr[-250:]!r}")
@@ -168,14 +168,14 @@ print("BREACH");
     # ── 6. Command Injection & Cleartext Auto-Update Transport Blocks ──
     print("[23.6] Burnout CLI command injection & HTTPS-only update enforcement")
     r_inj1 = subprocess.run([burnout_exe, 'run', 'evil.js; echo PWNED'],
-                            capture_output=True, text=True, cwd=tmp, timeout=20)
+                            capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=tmp, timeout=20)
     check("command injection in universal target blocked",
           r_inj1.returncode != 0 and 'CommandInjection' in (r_inj1.stdout + r_inj1.stderr) and 'PWNED' not in r_inj1.stdout,
           f"rc={r_inj1.returncode} err={r_inj1.stderr!r}")
 
     ok_js = write_src(tmp, 'ok.js', 'console.log("ok");\n')
     r_inj2 = subprocess.run([burnout_exe, 'run', ok_js, '$(whoami)'],
-                            capture_output=True, text=True, cwd=tmp, timeout=20)
+                            capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=tmp, timeout=20)
     check("command injection in forwarded argument blocked",
           r_inj2.returncode != 0 and 'CommandInjection' in (r_inj2.stdout + r_inj2.stderr),
           f"rc={r_inj2.returncode} err={r_inj2.stderr!r}")
@@ -183,7 +183,7 @@ print("BREACH");
     bad_upd_env = os.environ.copy()
     bad_upd_env['BURNOUT_UPDATE_URL'] = 'http://attacker.example.com/manifest.json'
     r_http = subprocess.run([burnout_exe, 'update', '--check'],
-                            capture_output=True, text=True, env=bad_upd_env, cwd=tmp, timeout=20)
+                            capture_output=True, text=True, encoding='utf-8', errors='replace', env=bad_upd_env, cwd=tmp, timeout=20)
     check("cleartext remote http:// update URL rejected (HTTPS enforced)",
           r_http.returncode != 0 and 'InsecureTransport' in (r_http.stdout + r_http.stderr),
           f"rc={r_http.returncode} err={r_http.stderr!r}")
@@ -193,13 +193,13 @@ print("BREACH");
     sb_target = os.path.join(tmp, 'should_not_exist.txt').replace('\\', '/')
     p_untrusted = write_src(tmp, 'untrusted.cryo', f'write_file("{sb_target}", "hacked");\nprint("BREACH");\n')
     r_sb = subprocess.run([burnout_exe, 'run', p_untrusted, '--sandbox'],
-                          capture_output=True, text=True, cwd=tmp, timeout=30)
+                          capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=tmp, timeout=30)
     check("burnout run --sandbox blocks unauthorized file write",
           r_sb.returncode != 0 and not os.path.exists(sb_target) and 'Sandbox' in (r_sb.stdout + r_sb.stderr) and 'BREACH' not in r_sb.stdout,
           f"rc={r_sb.returncode} out={r_sb.stdout!r} err={r_sb.stderr!r}")
 
     r_sb_ext = subprocess.run([burnout_exe, 'run', ok_js, '--sandbox'],
-                              capture_output=True, text=True, cwd=tmp, timeout=20)
+                              capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=tmp, timeout=20)
     check("burnout run --sandbox refuses unsandboxed external language",
           r_sb_ext.returncode != 0 and 'refusing unsandboxed external language' in (r_sb_ext.stdout + r_sb_ext.stderr),
           f"rc={r_sb_ext.returncode} err={r_sb_ext.stderr!r}")
@@ -220,7 +220,7 @@ fn risky(string user_arg) -> void ={
 }
 ''')
     r_sec = subprocess.run([burnout_exe, 'security', p_vulns, '--strict'],
-                           capture_output=True, text=True, cwd=tmp, timeout=20)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=tmp, timeout=20)
     sec_out = r_sec.stdout + r_sec.stderr
     for code in ('SEC-002', 'SEC-003', 'SEC-004', 'SEC-005', 'SEC-006', 'SEC-007'):
         check(f"burnout security detects {code}", code in sec_out, f"missing {code}")
@@ -229,7 +229,7 @@ fn risky(string user_arg) -> void ={
 
     p_clean = write_src(tmp, 'clean_safe.cryo', 'fn add(int a, int b) -> int ={ return a + b; }\nprint(add(2, 3));\n')
     r_clean = subprocess.run([burnout_exe, 'security', p_clean, '--strict'],
-                             capture_output=True, text=True, cwd=tmp, timeout=20)
+                             capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=tmp, timeout=20)
     check("clean code passes `burnout security --strict` with exit 0",
           r_clean.returncode == 0 and 'no performance, quality, or security advisories' in r_clean.stdout,
           f"rc={r_clean.returncode} out={r_clean.stdout!r}")

@@ -40,7 +40,7 @@ def run_cryo(src_path: str, backend: str = 'pyro', extra_args=None):
     cmd = [sys.executable, CRYOC, src_path, '--backend', backend, '--run']
     if extra_args:
         cmd.extend(extra_args)
-    r = subprocess.run(cmd, capture_output=True, text=True, errors='replace',
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
                        cwd=ROOT, timeout=90)
     raw = (r.stdout or '').replace('\r\n', '\n')
     err = (r.stderr or '').replace('\r\n', '\n')
@@ -253,9 +253,9 @@ print("rows=" + to_string(rows) + "|r=" + to_string(color_r(p0)) + "," + to_stri
     demo_pyro = os.path.join(tmp, 'game_engine_demo.pyro')
     demo_bmp = os.path.join(tmp, 'demo_frame.bmp')
     r_c = subprocess.run([sys.executable, CRYOC, demo_src, '--backend', 'pyro', '-o', demo_pyro],
-                         capture_output=True, text=True, cwd=ROOT, timeout=30)
+                         capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
     r_r = subprocess.run([pyrovm_exe, demo_pyro, demo_bmp],
-                         capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=30)
+                         capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
     demo_out = (r_r.stdout or '').replace('\r\n', '\n').strip()
     bmp_ok = False
     if os.path.isfile(demo_bmp):
@@ -278,7 +278,7 @@ print("rows=" + to_string(rows) + "|r=" + to_string(color_r(p0)) + "," + to_stri
     if shutil.which('dotnet') and os.path.isfile(cs_dll):
         demo_bmp_cs = os.path.join(tmp, 'demo_frame_cs.bmp')
         r_cs = subprocess.run(['dotnet', cs_dll, demo_pyro, demo_bmp_cs],
-                              capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=30)
+                              capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
         cs_out = (r_cs.stdout or '').replace('\r\n', '\n').strip()
         check("game_engine_demo.cryo (C# Pyro VM parity)",
               r_cs.returncode == 0 and 'ecs_updated=1000' in cs_out and 'bmp_saved=true' in cs_out and os.path.isfile(demo_bmp_cs),
@@ -329,10 +329,10 @@ print("gfx_old_us=" + to_string(dt_old) + "|gfx_new_us=" + to_string(dt_new)
 ''')
     bench_pyro = os.path.join(tmp, 'gfx_bench.pyro')
     subprocess.run([sys.executable, CRYOC, p_bench, '--backend', 'pyro', '-o', bench_pyro],
-                   capture_output=True, text=True, cwd=ROOT, timeout=30, check=True)
+                   capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30, check=True)
     old_us, new_us, pfor_us, chunk_us = [], [], [], []
     for _ in range(5):
-        rb = subprocess.run([pyrovm_exe, bench_pyro], capture_output=True, text=True, cwd=ROOT, timeout=30)
+        rb = subprocess.run([pyrovm_exe, bench_pyro], capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
         line = rb.stdout.strip().splitlines()[-1]
         kv = dict(part.split('=', 1) for part in line.split('|'))
         old_us.append(int(kv['gfx_old_us']))

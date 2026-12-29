@@ -79,7 +79,7 @@ def compile_it(src, work, *flags, out='out.html'):
         f.write(src)
     p = subprocess.run([sys.executable, CRYOC, cf, '-o',
                         os.path.join(work, out), '--no-banner', *flags],
-                       capture_output=True, text=True, timeout=300,
+                       capture_output=True, text=True, encoding='utf-8', timeout=300,
                        errors='replace')
     return p.returncode, (p.stdout + p.stderr), os.path.join(work, out)
 

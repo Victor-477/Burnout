@@ -52,7 +52,7 @@ def run_cryo(src_path: str, backend: str = 'pyro', env_overrides=None):
                 env.pop(k, None)
             else:
                 env[k] = v
-    r = subprocess.run(cmd, capture_output=True, text=True, errors='replace',
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
                        cwd=ROOT, env=env, timeout=90)
     raw = (r.stdout or '').replace('\r\n', '\n')
     err = (r.stderr or '').replace('\r\n', '\n')
@@ -323,15 +323,15 @@ print("plugin_loaded");
     sample_plugin_pyro = os.path.join(tmp, 'calc_plugin.pyro')
     inspector_pyro = os.path.join(tmp, 'inspector.pyro')
     r1 = subprocess.run([sys.executable, CRYOC, sample_plugin_src, '--backend', 'pyro', '-o', sample_plugin_pyro],
-                        capture_output=True, text=True, cwd=ROOT, timeout=30)
+                        capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
     r2 = subprocess.run([sys.executable, CRYOC,
                          os.path.join(ROOT, 'Cryo', 'examples', 'ai', 'pyro_ai_inspector_agent.cryo'),
                          '--backend', 'pyro', '-o', inspector_pyro],
-                        capture_output=True, text=True, cwd=ROOT, timeout=30)
+                        capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
     check("compile pyro_ai_inspector_agent.cryo", r1.returncode == 0 and r2.returncode == 0,
           f"{r1.stderr} {r2.stderr}")
     r_insp = subprocess.run([pyrovm_exe, inspector_pyro, sample_plugin_pyro, 'add', '19', '23'],
-                            capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=30)
+                            capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
     insp_lines = [ln for ln in (r_insp.stdout or '').replace('\r\n', '\n').splitlines() if ln.strip()]
     insp_map = {}
     for ln in insp_lines:
@@ -381,11 +381,11 @@ print("plugin_loaded");
     r_sb_c = subprocess.run([sys.executable, CRYOC,
                              os.path.join(ROOT, 'Cryo', 'examples', 'ai', 'ai_code_sandbox_runner.cryo'),
                              '--backend', 'pyro', '-o', sandbox_pyro],
-                            capture_output=True, text=True, cwd=ROOT, timeout=30)
+                            capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
     work_sub = os.path.join(tmp, 'sb_work')
     os.makedirs(work_sub, exist_ok=True)
     r_sb_r = subprocess.run([pyrovm_exe, sandbox_pyro, native_exe, work_sub],
-                            capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=60)
+                            capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=60)
     sb_out = (r_sb_r.stdout or '').replace('\r\n', '\n').strip()
     check("ai_code_sandbox_runner.cryo (native compile + audit + forced sandbox)",
           r_sb_c.returncode == 0

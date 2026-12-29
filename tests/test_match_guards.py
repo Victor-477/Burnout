@@ -62,14 +62,14 @@ def write(src, work, name='prog.cryo'):
 def compile_to(src, work, backend, out):
     p = subprocess.run([sys.executable, CRYOC, write(src, work), '--backend',
                         backend, '-o', os.path.join(work, out), '--no-banner'],
-                       capture_output=True, text=True, timeout=180,
+                       capture_output=True, text=True, encoding='utf-8', timeout=180,
                        errors='replace')
     return p.returncode, (p.stdout + p.stderr)
 
 
 def run_pyro(src, work):
     p = subprocess.run([sys.executable, PYRO, 'run', write(src, work)],
-                       capture_output=True, text=True, timeout=180,
+                       capture_output=True, text=True, encoding='utf-8', timeout=180,
                        errors='replace')
     return p.stdout.replace('\r\n', '\n').strip()
 
@@ -79,7 +79,7 @@ def run_go(src, work):
     if rc != 0:
         return f"<compile failed> {log[-200:]}"
     p = subprocess.run(['go', 'run', 'prog.go'], cwd=work, capture_output=True,
-                       text=True, timeout=300, errors='replace')
+                       text=True, encoding='utf-8', timeout=300, errors='replace')
     return (p.stdout + p.stderr).replace('\r\n', '\n').strip()
 
 
@@ -88,7 +88,7 @@ def run_node(src, work):
     if rc != 0:
         return f"<compile failed> {log[-200:]}"
     p = subprocess.run(['node', os.path.join(work, 'prog.js')],
-                       capture_output=True, text=True, timeout=180,
+                       capture_output=True, text=True, encoding='utf-8', timeout=180,
                        errors='replace')
     return (p.stdout + p.stderr).replace('\r\n', '\n').strip()
 

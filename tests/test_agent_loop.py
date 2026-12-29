@@ -100,7 +100,7 @@ def build(src, work, name):
     exe = os.path.join(work, name + ('.exe' if sys.platform == 'win32' else ''))
     p = subprocess.run([sys.executable, CRYOC, cf, '--backend', 'go',
                         '-o', os.path.join(work, name + '.go'), '--no-banner'],
-                       capture_output=True, text=True, timeout=300,
+                       capture_output=True, text=True, encoding='utf-8', timeout=300,
                        errors='replace')
     return p.returncode, (p.stdout + p.stderr), exe
 
@@ -111,7 +111,7 @@ def run(exe, url, replies, timeout=180):
     env = dict(os.environ)
     env['CRYO_LLM_URL'] = url
     t0 = time.time()
-    p = subprocess.run([exe], capture_output=True, text=True, env=env,
+    p = subprocess.run([exe], capture_output=True, text=True, encoding='utf-8', env=env,
                        timeout=timeout, errors='replace')
     return (p.stdout.strip().split('\n'), p.stderr.strip(), time.time() - t0)
 
@@ -230,7 +230,7 @@ def test_budget(work, url):
     if rc == 0:
         env = dict(os.environ)
         env.pop('CRYO_LLM_URL', None)
-        p = subprocess.run([exe2], capture_output=True, text=True, env=env,
+        p = subprocess.run([exe2], capture_output=True, text=True, encoding='utf-8', env=env,
                            timeout=120, errors='replace')
         line = p.stdout.strip().split('\n')[0]
         check("a transport failure inside the loop surfaces as itself",

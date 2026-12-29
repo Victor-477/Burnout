@@ -127,7 +127,7 @@ def main():
             open(cf, 'w', encoding='utf-8').write(src)
             r = subprocess.run([sys.executable, CRYOC, cf, '--backend', 'pyro',
                                 '-o', pf, '--no-banner'],
-                               capture_output=True, text=True, cwd=ROOT)
+                               capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT)
             if r.returncode != 0 or not os.path.isfile(pf):
                 check(f"corpus seed '{tag}' compiles", False,
                       (r.stdout + r.stderr)[-200:])

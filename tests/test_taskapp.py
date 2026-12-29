@@ -98,7 +98,7 @@ class App:
                    TASKS_FILE='tasks.json')
         self.proc = subprocess.Popen([self.engine, PYRO], cwd=self.workdir, env=env,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                     text=True)
+                                     text=True, encoding='utf-8', errors='replace')
         deadline = time.time() + 25
         while time.time() < deadline:
             if self.proc.poll() is not None:
@@ -130,7 +130,7 @@ def build():
     os.makedirs(BUILD, exist_ok=True)
     p = subprocess.run([sys.executable, CRYOC, APP, '--backend', 'pyro',
                         '-o', PYRO, '--no-banner'],
-                       capture_output=True, text=True, cwd=ROOT)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT)
     check("compiles with no foreign blocks", p.returncode == 0,
           (p.stdout + p.stderr)[-400:])
     return p.returncode == 0
