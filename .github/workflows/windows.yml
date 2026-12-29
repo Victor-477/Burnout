@@ -1,0 +1,60 @@
+# Temporary: runs the toolchain and the EMP build on Windows, from this branch only.
+name: windows
+on:
+  push:
+    branches: [claude/loving-babbage-awmg3x]
+permissions:
+  contents: read
+concurrency: {group: windows-dev, cancel-in-progress: true}
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  suite:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    name: suite ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: w/Burnout}
+      - uses: actions/checkout@v4
+        with: {repository: Victor-477/Cryo, ref: 6d092b1f295df9dea2487d7599685e2d25a93f56, path: w/Cryo}
+      - uses: actions/checkout@v4
+        with: {repository: Victor-477/pyro, ref: 0a454f031937928f7359abfd432498317ecf79be, path: w/Pyro}
+      - uses: actions/checkout@v4
+        with: {repository: Victor-477/Cryo-Pyro-Documentation, ref: main, path: w/Cryo Pyro Documentation}
+      - run: python w/Burnout/.github/win_suite.py w ${{ matrix.shard }} 12
+  emp:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        emp: [{name: main, ref: main}, {name: v0.5, ref: 9405eb4437662414f6278cf620743d8bd76d622d}]
+    name: emp ${{ matrix.emp.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: Burnout}
+      - uses: actions/checkout@v4
+        with: {repository: Victor-477/Cryo, ref: 6d092b1f295df9dea2487d7599685e2d25a93f56, path: Cryo}
+      - uses: actions/checkout@v4
+        with: {repository: Victor-477/pyro, ref: 0a454f031937928f7359abfd432498317ecf79be, path: Pyro}
+      - uses: actions/checkout@v4
+        with: {repository: Victor-477/Engineering-Modular-Process-EMP-, ref: '${{ matrix.emp.ref }}', path: EMP}
+      - name: Go VM, as the EMP README asks
+        run: |
+          cd Pyro/vm
+          go build -o pyrovm_go.exe (Get-ChildItem *.go).Name
+      - name: build.ps1
+        run: |
+          powershell -ExecutionPolicy Bypass -File EMP/build.ps1 *>&1 | Tee-Object emp.log
+          $rc = $LASTEXITCODE
+          $n = (Select-String -Path emp.log -Pattern '^== |passed|casos passaram|sucessos|\.exe\s+\d' | ForEach-Object Line) -join '%0A'
+          $t = (Get-Content emp.log -Tail 25) -join '%0A'
+          "::notice title=emp rc=$rc::$n"
+          if ($rc -ne 0) { "::error title=emp::$t" }
+          exit $rc
