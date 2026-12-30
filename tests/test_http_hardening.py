@@ -70,7 +70,7 @@ def build_engines(work):
     if go:
         out = os.path.join(work, 'pyrovm_go' + EXE)
         p = subprocess.run([go, 'build', '-o', out] + sorted(glob.glob(os.path.join(VMDIR, '*.go'))),
-                           capture_output=True, text=True, cwd=VMDIR)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=VMDIR)
         check("Go VM builds", p.returncode == 0, p.stderr[-400:])
         if p.returncode == 0:
             engines.append(('go', out))
@@ -83,7 +83,7 @@ def build_engines(work):
         p = subprocess.run([cc, '-O2', '-std=c11', '-finput-charset=UTF-8', '-fexec-charset=UTF-8',
                             '-o', out, os.path.join(VMDIR, 'main.c'),
                             os.path.join(VMDIR, 'pyro_runtime.c')] + libs,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace')
         check("C VM builds", p.returncode == 0 and os.path.isfile(out), p.stderr[-400:])
         if p.returncode == 0 and os.path.isfile(out):
             engines.append(('c', out))
@@ -98,7 +98,7 @@ def compile_cryo(src, work, name):
         f.write(src)
     out = os.path.join(work, name + '.pyro')
     p = subprocess.run([sys.executable, CRYOC, path, '--backend', 'pyro', '-o', out, '--no-banner'],
-                       capture_output=True, text=True, cwd=ROOT)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT)
     check(f"{name}.cryo compiles", p.returncode == 0, (p.stdout + p.stderr)[-400:])
     return out if p.returncode == 0 else None
 

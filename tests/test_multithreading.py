@@ -41,7 +41,7 @@ def run_cryo(src: str, backend: str = 'pyro'):
     try:
         r = subprocess.run(
             [sys.executable, CRYOC, path, '--backend', backend, '--run'],
-            capture_output=True, text=True, errors='replace',
+            capture_output=True, text=True, encoding='utf-8', errors='replace',
             timeout=90, cwd=ROOT,
         )
         raw = (r.stdout or '').replace('\r\n', '\n')
@@ -321,7 +321,7 @@ with tempfile.NamedTemporaryFile('w', suffix='.cryo', delete=False, encoding='ut
 try:
     for be in ('node', 'python'):
         r = subprocess.run([sys.executable, CRYOC, ref_path, '--backend', be],
-                           capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=30)
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
         comb = (r.stdout or '') + (r.stderr or '')
         check(f"atomic_new explicitly refused on [{be}]",
               r.returncode != 0 and 'use --backend pyro or go' in comb,
@@ -348,8 +348,8 @@ if os.path.isfile(cs_dll) and shutil.which('dotnet'):
     cs_pyro = cs_src + '.pyro'
     try:
         rc_c = subprocess.run([sys.executable, CRYOC, cs_src, '--backend', 'pyro', '-o', cs_pyro],
-                              capture_output=True, text=True, cwd=ROOT, timeout=30).returncode
-        r_cs = subprocess.run(['dotnet', cs_dll, cs_pyro], capture_output=True, text=True, cwd=ROOT, timeout=30)
+                              capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30).returncode
+        r_cs = subprocess.run(['dotnet', cs_dll, cs_pyro], capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30)
         cs_out = (r_cs.stdout or '').replace('\r\n', '\n')
         check("C# VM executes thread_spawn + atomics + channels + cpu_count",
               rc_c == 0 and r_cs.returncode == 0 and cs_out == "42|42|true\n",

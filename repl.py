@@ -239,7 +239,7 @@ class Repl:
             libs = ['-lm'] + (['-lws2_32'] if sys.platform == 'win32' else [])
             r = subprocess.run([cc, '-O2', '-std=c11', '-I',
                                 os.path.join(_here, 'runtime'), '-o', exe_path,
-                                out, rt] + libs, capture_output=True, text=True)
+                                out, rt] + libs, capture_output=True, text=True, encoding='utf-8', errors='replace')
             if r.returncode != 0:
                 return False, r.stderr.strip()[-400:]
             cmd = [exe_path]

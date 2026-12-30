@@ -56,7 +56,7 @@ def no_toolchain_env():
 def run_native(exe, argv, cwd=None, timeout=120):
     r = subprocess.run(
         [exe] + list(argv),
-        capture_output=True, text=True, errors='replace',
+        capture_output=True, text=True, encoding='utf-8', errors='replace',
         env=no_toolchain_env(),
         cwd=cwd or ROOT,
         timeout=timeout,
@@ -240,7 +240,7 @@ try:
     for be in ('pyro', 'go', 'node', 'python'):
         r = subprocess.run(
             [sys.executable, CRYOC, rb_file, '--backend', be, '--run'],
-            capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=60,
+            capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=60,
         )
         raw = (r.stdout or '').replace('\r\n', '\n')
         marker = '── Running'
@@ -257,7 +257,7 @@ try:
     for be in ('go', 'node', 'python'):
         r = subprocess.run(
             [sys.executable, CRYOC, refuse_file, '--backend', be],
-            capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=30,
+            capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30,
         )
         combined = (r.stdout or '') + (r.stderr or '')
         check(
@@ -284,11 +284,11 @@ try:
             )
         r_comp = subprocess.run(
             [sys.executable, CRYOC, cs_prog, '--backend', 'pyro', '-o', cs_pyro],
-            capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=30,
+            capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30,
         )
         r_cs = subprocess.run(
             ['dotnet', cs_dll, cs_pyro],
-            capture_output=True, text=True, errors='replace', cwd=ROOT, timeout=30,
+            capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT, timeout=30,
         )
         cs_out = (r_cs.stdout or '').replace('\r\n', '\n')
         check(

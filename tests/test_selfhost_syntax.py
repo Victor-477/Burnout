@@ -281,7 +281,7 @@ int a = 1; int b = match a { 1 => { int a = 5; a + 1 } _ => a }; print(b + a); i
 fn t<T>(T x, int n) -> T[] ={ T[] r = match n { 1 => [x], 2..4 => [x, x], _ => [] }; return r; } print(t<int>(3, 1)); print(t<string>("a", 3));
 struct P { int x; } impl P { fn tipo() -> string ={ return match this.x { 0 => "zero", 1..=9 => "um digito", _ => "maior" }; } } print(P { x: 4 }.tipo()); fn(int)->string l = (int a) => { return match a { 1 => "um", _ => "x" }; }; print(l(1));"""),
     ('a comparison before a type with a `>`', 'int a = 1; int b = 2; print(a < b); map<string, int> g = {}; print(len(g));'),
-    ("the library's collections", 'import "%s";' % os.path.join(ROOT, 'cryo', 'lib', 'collections.cryo') + r"""
+    ("the library's collections", 'import "%s";' % os.path.join(ROOT, 'cryo', 'lib', 'collections.cryo').replace('\\', '/') + r"""
 struct Item { string nome; string tipo; number preco; }
 Item[] xs = [Item { nome: "a", tipo: "k", preco: 3 }, Item { nome: "b", tipo: "z", preco: 1.5 }, Item { nome: "c", tipo: "k", preco: 2 }];
 print(arr_map<Item, string>(xs, (Item i) => i.nome)); print(len(arr_filter<Item>(xs, (Item i) => i.preco < 2.5))); print(arr_find<int>([4, 5], (int x) => x == 5));

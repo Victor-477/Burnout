@@ -87,7 +87,7 @@ def build(src, work, name):
     exe = os.path.join(work, name + ('.exe' if sys.platform == 'win32' else ''))
     p = subprocess.run([sys.executable, CRYOC, cf, '--backend', 'go',
                         '-o', os.path.join(work, name + '.go'), '--no-banner'],
-                       capture_output=True, text=True, timeout=300,
+                       capture_output=True, text=True, encoding='utf-8', timeout=300,
                        errors='replace')
     return p.returncode, (p.stdout + p.stderr), exe
 
@@ -95,7 +95,7 @@ def build(src, work, name):
 def run(exe, url):
     env = dict(os.environ)
     env['CRYO_LLM_URL'] = url
-    p = subprocess.run([exe], capture_output=True, text=True, env=env,
+    p = subprocess.run([exe], capture_output=True, text=True, encoding='utf-8', env=env,
                        timeout=180, errors='replace')
     return p.stdout.strip(), p.stderr.strip()
 

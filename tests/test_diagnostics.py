@@ -59,7 +59,7 @@ def compile_bad(work, src, name='bad.cryo'):
         f.write(src)
     r = subprocess.run([sys.executable, CRYOC, p, '--backend', 'pyro',
                         '-o', os.path.join(work, 'o.pyro'), '--no-banner'],
-                       capture_output=True, text=True, cwd=work, timeout=300,
+                       capture_output=True, text=True, encoding='utf-8', cwd=work, timeout=300,
                        errors='replace')
     return r.returncode, (r.stdout + r.stderr)
 
@@ -383,7 +383,7 @@ def test_still_compiles(work):
                 'print(add(2, 3));\n')
     r = subprocess.run([sys.executable, CRYOC, p, '--backend', 'pyro',
                         '-o', os.path.join(work, 'g.pyro'), '--no-banner'],
-                       capture_output=True, text=True, cwd=work, timeout=300,
+                       capture_output=True, text=True, encoding='utf-8', cwd=work, timeout=300,
                        errors='replace')
     check("it compiles", r.returncode == 0, (r.stdout + r.stderr)[-200:])
     check("and says nothing about diagnostics",
