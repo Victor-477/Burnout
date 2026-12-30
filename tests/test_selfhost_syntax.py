@@ -256,6 +256,30 @@ struct C { int id; string? nome; } C c = json_decode("{\"id\": 3}") as C; print(
 try { C d = json_decode("{\"id\": \"3\"}") as C; print("leu"); } catch (string e) { print(e); }
 try { C[] d = json_decode("[{}]") as C[]; print("leu"); } catch (string e) { print(e); }
 """),
+    ('match as a value', r"""
+fn f(int a) -> string ={ return match a { 1 => { print("x"); "a" } 2 => { return "dois"; } _ => { string z = "z"; z + "!" } }; } print(f(1)); print(f(2)); print(f(3));
+int x = match 3 { 2 => 5 }; print(x); x = match x + 2 { 1 => 3, 2 => match "a" { "a" => 7, _ => 8 }, _ => 4 }; print(x);
+number n = match 1 { 1 => 7, _ => 1.5 }; print(n / 2); any y = match 1 { 1 => 7, _ => "s" }; print(y); int? z = match 1 { 1 => null, _ => 3 }; print(z ?? 9);
+int[] v = match 1 { 1 => [e * 2 for e in [1, 2]], _ => [] }; print(v); struct S { int a; int b; } S s = match 2 { 2 => S { a: 3, b: 1 }, _ => S {} }; s = match s.a { 3 => S { ...s, b: 9 }, _ => s }; print(s.b);
+for (int i in 0..5) { string t = match i { 1 => { continue; } 3 => { break; } _ => "v${i}" }; print(t); }
+int o = match 1 { 1 => { print("oi"); } _ => 2 } print(o); fn vazia(int a) -> void ={ return match a { 1 => print("um"), _ => print("outro") }; print("nunca"); } vazia(1); vazia(2);
+int c = 0; fn k() -> int ={ c++; return c; } int r = match k() { 2 => 2, 1 | 3 => 13, _ => 0 }; print(r + c);
+fora: for (int i in 0..4) { for (int j in 0..4) { int q = match j { 2 => { continue fora; } _ => i * 10 + j }; print(q); } }"""),
+    ('match on an enum, as a value', r"""
+enum R { Ok(int), Err(string) } enum C { A, B, D }
+fn f(R r) -> int ={ return match r { Ok(v) if v > 9 => 9, Ok(v) => v, Err(e) => throw(e) }; } print(f(Ok(2))); print(f(Ok(20))); try { f(Err("ops")); } catch (string e) { print(e); }
+fn g(C c) -> string ={ string s = match c { A | B => "ab", D => "d" }; return s; } print(g(A) + g(B) + g(D)); C k = match 1 { 1 => D, _ => A }; print(name_of(k));
+R r = Ok(3); string s = match r { Ok(v) | Err(v) => "v" }; print(s); fn h(C? c) -> int ={ if (c == null) { return 0; } return match c { A => 1, B | D => 2 }; } print(h(null)); print(h(D));"""),
+    ('ranges, and names, in a pattern', r"""
+fn f(int a) -> int ={ return match a { -5..-1 => 1, 0..=0 => 2, 1..3 | 8 | 9..=10 => 3, n if n > 100 => n, _ => 4 }; } print([f(-5), f(-1), f(0), f(1), f(3), f(8), f(10), f(101), f(50)]);
+number q = match 2.5 { 0.5..2.5 => 1, 2.5..3 => 2, _ => 3 }; print(q); match "c" { "a".."d" => print("r"); _ => print("n"); } int? a = null; match a { 1..5 => print("s"); null => print("nulo"); _ => print("n"); }
+fn g(int n) -> string ={ return match n { n if n < 0 => "neg", 0 => "zero", _ => "pos" }; } print(g(-1)); print(g(0)); print(g(3)); fn h(int a) -> int ={ int b = 50; return match a { b if b > 100 => 1, 6 => b, _ => 0 }; } print(h(6)); print(h(101));
+fn m(int n) -> string ={ return match n + 1 { k if k > 9 => { int k = 9; "a${k}${n}" } 3 => "tres", k => { k = k + 1; "b${k}${n}" } }; } print(m(1)); print(m(2)); print(m(30)); number w = match sqrt(16) { 1 => 1, x => x / 8 }; print(w);"""),
+    ('what a match gives, in its block', r"""
+int y = 5; if (true) { int y = match y { 5 => 1, _ => 2 }; print(y); } print(y); fn f(int a) -> fn(int)->int ={ int k = match a { 1 => 10, _ => 20 }; return (int y) => y + k; } print(f(1)(2)); print(f(2)(2));
+int a = 1; int b = match a { 1 => { int a = 5; a + 1 } _ => a }; print(b + a); int c = match b { 6 => { fn(int)->int g = (int y) => y + b; g(1) } _ => 0 }; print(c);
+fn t<T>(T x, int n) -> T[] ={ T[] r = match n { 1 => [x], 2..4 => [x, x], _ => [] }; return r; } print(t<int>(3, 1)); print(t<string>("a", 3));
+struct P { int x; } impl P { fn tipo() -> string ={ return match this.x { 0 => "zero", 1..=9 => "um digito", _ => "maior" }; } } print(P { x: 4 }.tipo()); fn(int)->string l = (int a) => { return match a { 1 => "um", _ => "x" }; }; print(l(1));"""),
     ('a comparison before a type with a `>`', 'int a = 1; int b = 2; print(a < b); map<string, int> g = {}; print(len(g));'),
     ("the library's collections", 'import "%s";' % os.path.join(ROOT, 'cryo', 'lib', 'collections.cryo') + r"""
 struct Item { string nome; string tipo; number preco; }
@@ -322,6 +346,18 @@ Gato t = Gato { n: 2 }; print(t.fala()); print(g::ouve<Gato>(t) + g::ouve<g::Bic
 
 MORE_REFUSED = [
     ('var without a value', 'var x;', 'needs an initial value'),
+    ('a match inside an expression', 'print(match 1 { 1 => "a", _ => "b" });', "'match' gives a value only after"),
+    ('a match given to a field', 'struct S { int a; } S s = S { a: 1 }; s.a = match 2 { 2 => 5, _ => 1 };', "'match' gives a value only after"),
+    ('a const from a match', 'const int X = match 2 { 2 => 5, _ => 1 };', "'match' gives a value only after"),
+    ('a for that begins with a match', 'for (int i = match 1 { 1 => 0, _ => 2 }; i < 2; i++) { print(i); }', "'match' gives a value only after"),
+    ('a var from a match', 'var x = match 2 { 2 => 5, _ => 1 };', "cannot take its type from a `match`"),
+    ('a member without an arm', 'enum C { A, B } C c = B; match c { A => { print("a"); } }', "Missing variants: B"),
+    ('a member without an arm, and a value', 'enum C { A, B } fn f(C c) -> int ={ return match c { A => 1 }; }', "Missing variants: B"),
+    ('a match that may give nothing back', 'fn f(int a) -> string ={ return match a { 1 => "a" }; }', "can reach its end without a return"),
+    ('an arm that gives nothing back', 'fn f(int a) -> string ={ return match a { 1 => { print("x"); } _ => "b" }; }', "empty return in a function"),
+    ('a pattern of another type', 'int a = 3; match a { "a" => print("s"); _ => print("n"); }', "comparing int with string is always false"),
+    ('a range up to a name', 'int x = 3; match 3 { 1..x => print("s"); _ => print("n"); }', "expected upper bound literal"),
+    ('a name among values', 'int x = match 1 { 2 | a => 3, _ => 4 };', "a name cannot be one of the alternatives"),
     ('a label used twice', 'a: while (true) { a: while (true) { break; } }', "label 'a' is already used"),
     ('an enum member that is not there', 'enum E { A } print(E.B);', "'E' has no member 'B'"),
     ('a required parameter after a default', 'fn f(int a = 1, int b) ={ }', "'b' cannot follow"),
@@ -367,8 +403,6 @@ NOT_YET = {}
 MORE_NOT_YET = [
     ('a format spec', 'number x = 1.5; print("${x:.2f}");'),
     ('an optional field access', 'struct U { int a; } U? u = null; print(u?.a ?? 3);'),
-    ('a match in an expression', 'print(match 1 { 1 => "a", _ => "b" });'),
-    ('a range as a pattern', 'match 5 { 1..9 => print("a"); _ => print("b"); }'),
     ('a lambda that uses a variable assigned after it',
      'fn f() -> int ={ int x = 1; fn(int)->int g = (int y) => x + y; x = 2; return g(1); } print(f());'),
     ('permissions', 'permissions { net: ["a.com"] }\nprint(1);'),

@@ -31,6 +31,9 @@ REFUSED = [
     ('null into an int', 'int x = null;', ['null', 'int?']),
     ('an alias is its target', 'Id i = "x";', ['int', 'string']),
     ('an unknown parameter name', 'print(soma(a: 1, c: 2));', ["'c'", 'soma']),
+    # The arm of A ran for B: the last one stood for "any other".
+    ('a member without an arm in a match', 'enum K { KA, KB } fn f(K k) -> int ={ match k { KA => { return 1; } } return 0; } print(f(KB));', ['KB', 'non-exhaustive']),
+    ('a match inside an expression', 'print(match 1 { 1 => 2, _ => 3 });', ['match', 'return']),
     ('a parameter given twice', 'print(soma(1, a: 2));', ["'a'", 'twice']),
     ('a missing argument', 'print(soma(b: 2));', ["'a'"]),
     ('names on a builtin', 'print(upper(s: "a"));', ['upper', 'position']),
@@ -279,6 +282,44 @@ fn chaves<K>(map<K,int> m) -> K[] ={ return [k for K k in m]; }
 print(mapa<int,string>([1, 2], (int a) => "n${a}")[1]); print(mapa<number,number>([1, 2.5], (number a) => a * 2)[0]);
 print(chaves<string>({"q": 4})[0]); print(mapa<int,fn(int)->int>([3], (int a) => (int b) => a + b)[0](4));
 ''', 'n2\n2\nq\n7'),
+
+    # The name was declared around the test, so `n` read itself, and an arm
+    # further down read the wrong `b`.
+    ('the name an arm gives to the value is of that arm', ALL, '''
+fn sinal(int n) -> string ={ return match n { n if n < 0 => "neg", 0 => "zero", _ => "pos" }; }
+fn outro(int a) -> int ={ int b = 50; return match a { b if b > 100 => 1, 6 => b, _ => 0 }; }
+print(sinal(-1)); print(sinal(0)); print(sinal(7)); print(outro(6)); print(outro(101));
+number q = match sqrt(16) { m if m > 100 => 1, 4 => 0.5, m => m }; print(q);
+''', 'neg\nzero\npos\n50\n1\n0.5'),
+
+    ('a match gives a value', ALL, '''
+fn faixa(int n) -> string ={
+    return match n {
+        0 => "zero",
+        1..5 | 9 => "pouco",
+        5..=8 => { int m = n * 2; "meio ${m}" }
+        _ => { if (n > 100) { return "demais"; } "muito" }
+    };
+}
+print(faixa(0)); print(faixa(4)); print(faixa(9)); print(faixa(8)); print(faixa(50)); print(faixa(500));
+fn dobro(int x) -> int ={ int x2 = match x { 1 => 2, _ => x * 2 }; x2 = match x2 { 2 => match x { 1 => 20, _ => 0 }, _ => x2 }; return x2; }
+print(dobro(1)); print(dobro(4));
+int y = 5; if (y > 1) { int y = match y { 5 => 1, _ => 2 }; print(y); } print(y);
+for (int i in 0..5) { string s = match i { 1 => { continue; } 3 => { break; } _ => "v${i}" }; print(s); }
+fn diz(int a) -> void ={ return match a { 1 => print("um"), _ => print("outro") }; print("nunca"); } diz(1); diz(2);
+''', 'zero\npouco\npouco\nmeio 16\nmuito\ndemais\n20\n8\n1\n5\nv0\nv2\num\noutro'),
+
+    ('an arm that throws gives no value', NO_C, '''
+enum R { Ok(int), Err(string) }
+fn f(R r) -> int ={ return match r { Ok(v) => v, Err(e) => throw(e) }; }
+fn g(R r) -> int ={ int v = match r { Ok(v) if v > 9 => 9, Ok(v) => v, Err(e) => { throw("g " + e); } }; return v; }
+print(f(Ok(2))); print(g(Ok(3)) + g(Ok(30))); try { f(Err("a")); } catch (string e) { print(e); } try { g(Err("b")); } catch (string e) { print(e); }
+''', '2\n12\na\ng b'),
+
+    ('a lambda captures what a match gave', NO_C, '''
+fn f(int a) -> fn(int)->int ={ int k = match a { 1 => 10, _ => 20 }; return (int y) => y + k; }
+print(f(1)(2)); print(f(2)(2));
+''', '12\n22'),
 
     ('return, break and continue out of a try', ALL, '''
 fn a(int n) -> int ={
